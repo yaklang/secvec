@@ -87,20 +87,56 @@ func prepareHTTPMulti(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace) (
 // floor handles all-zero ranks. Window features remain associated with
 // their own payload, including when a higher-ranked field evicts a slot.
 func (r *HTTPMultiReport) pool() {
-	v := r.Vector[128:]
-	var sum float32
+	var pool httpFieldPool
+	v := (*[120]float32)(r.Vector[128:])
 	for i := range r.Regions.Fields {
 		f := &r.Regions.Fields[i]
-		if f.Identifier {
-			continue
+		if !f.Identifier {
+			pool.add(v, &f.Vector, f.Rank, f.Window)
 		}
-		weight := f.Rank*f.Rank + .0001
-		sum += weight
-		window := windowFeatures(f.Window)
-		fieldpool.Add((*[120]float32)(v), (*[128]float32)(&f.Vector), &window, weight)
 	}
-	if sum > 0 {
-		fieldpool.Scale((*[120]float32)(v), 1/sum)
+	pool.finish(v)
+}
+
+type httpFieldPool struct{ sum float32 }
+
+func (p *httpFieldPool) add(v *[120]float32, field *HTTPParamVector, rank float32, w ragel.SyntaxWindow) {
+	weight := rank*rank + .0001
+	p.sum += weight
+	window := windowFeatures(w)
+	fieldpool.Add(v, (*[128]float32)(field), &window, weight)
+}
+
+func (p *httpFieldPool) finish(v *[120]float32) {
+	if p.sum > 0 {
+		fieldpool.Scale(v, 1/p.sum)
+	}
+}
+
+func mergeWindowMax(dst *[8]uint8, w ragel.SyntaxWindow) {
+	if w.Quotes > dst[0] {
+		dst[0] = w.Quotes
+	}
+	if w.Brackets > dst[1] {
+		dst[1] = w.Brackets
+	}
+	if w.Escapes > dst[2] {
+		dst[2] = w.Escapes
+	}
+	if w.Operators > dst[3] {
+		dst[3] = w.Operators
+	}
+	if w.Separators > dst[4] {
+		dst[4] = w.Separators
+	}
+	if w.Spaces > dst[5] {
+		dst[5] = w.Spaces
+	}
+	if w.Controls > dst[6] {
+		dst[6] = w.Controls
+	}
+	if w.Punctuation > dst[7] {
+		dst[7] = w.Punctuation
 	}
 }
 
@@ -122,6 +158,15 @@ func (g *HTTPGlobalVector) observe(v *PVec2x, loc ParamLocation, risk, evidence 
 }
 
 func (g *HTTPGlobalVector) observeSelected(v *PVec2x, loc ParamLocation, risk, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
+	(*httpShapeMoments)(g[:88]).observe((*[5]float32)(g[109:114]), (*[3]float32)(g[114:117]), nil, v, loc, risk, evidence, window, peaks)
+}
+
+// These are sufficient statistics over all admitted fields, in arrival
+// order, before any normalization or sparse reconciliation. The leading
+// indices match the upstream payload schema for compiled peak selection.
+type httpShapeMoments [88]float32
+
+func (g *httpShapeMoments) observe(best *[5]float32, hits *[3]float32, winMax *[8]uint8, v *PVec2x, loc ParamLocation, risk, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
 	// Fixed indices keep independent field peaks and means in registers.
 	// The 12 sums still accumulate one field at a time in visitor order.
 	g.peak4(v, 0)
@@ -167,66 +212,154 @@ func (g *HTTPGlobalVector) observeSelected(v *PVec2x, loc ParamLocation, risk, e
 		}
 	}
 	if window.End != 0 {
-		for j, x := range windowFeatures(window) {
-			g[40+j] = max(g[40+j], x)
+		if winMax != nil {
+			mergeWindowMax(winMax, window)
+		} else {
+			for j, x := range windowFeatures(window) {
+				g[40+j] = max(g[40+j], x)
+			}
 		}
 	}
 
 	i := locationIndex(loc)
-	g[109+i] = max(g[109+i], evidence)
+	best[i] = max(best[i], evidence)
 	if evidence >= .05 {
-		g[114]++
+		hits[0]++
 	}
 	if evidence >= .5 {
-		g[115]++
+		hits[1]++
 	}
 	if v[Dim2xMultiPrimConfirm] > 0 {
-		g[116]++
+		hits[2]++
 	}
+}
+
+func (g *httpShapeMoments) observeZeroRiskAt(best *[5]float32, hits *[3]float32, winMax *[8]uint8, v *PVec2x, locIdx int, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
+	g.peak4(v, 0)
+	g.peak4(v, 4)
+	g.peak4(v, 8)
+	g.peak4(v, 12)
+	g.peak4(v, 16)
+	g.peak4(v, 20)
+	g[48] += v[DimNumericPurity]
+	g[49] += v[DimAlphaIdentPurity]
+	g[50] += v[DimHashLike]
+	g[51] += v[DimB64JWTLike]
+	g[52] += v[DimStructuredLike]
+	g[53] += v[DimNaturalTextLike]
+	g[54] += v[DimPayloadLenLog]
+	g[55] += v[DimShannonEntropy]
+	g[56] += v[DimSymbolDensity]
+	g[57] += v[DimURLEncodeDensity]
+	g[58] += v[DimQuoteImbalance]
+	g[59] += v[DimBracketNesting]
+	if peaks == nil {
+		g.peak4(v, 60)
+		g.peak4(v, 76)
+		g.peak4(v, 80)
+	} else if peaks.always == 4 {
+		d0, d1, d2, d3 := peaks.dims[0], peaks.dims[1], peaks.dims[2], peaks.dims[3]
+		g[d0] = max(g[d0], v[d0])
+		g[d1] = max(g[d1], v[d1])
+		g[d2] = max(g[d2], v[d2])
+		g[d3] = max(g[d3], v[d3])
+	} else {
+		for _, j := range peaks.dims[:peaks.always] {
+			g[j] = max(g[j], v[j])
+		}
+	}
+	if window.End != 0 {
+		mergeWindowMax(winMax, window)
+	}
+	best[locIdx] = max(best[locIdx], evidence)
+	if evidence >= .05 {
+		hits[0]++
+	}
+	if evidence >= .5 {
+		hits[1]++
+	}
+}
+
+func (g *httpShapeMoments) observeScalarAt(winMax *[8]uint8, v *PVec2x, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
+	g.peak4(v, 0)
+	g[DimNaturalTextLike] = max(g[DimNaturalTextLike], v[DimNaturalTextLike])
+	g.peak4(v, 8)
+	g.peak4(v, 12)
+	g[DimHeadTailDiverge] = max(g[DimHeadTailDiverge], v[DimHeadTailDiverge])
+	g[48] += v[DimNumericPurity]
+	g[49] += v[DimAlphaIdentPurity]
+	g[50] += v[DimHashLike]
+	g[51] += v[DimB64JWTLike]
+	g[53] += v[DimNaturalTextLike]
+	g[54] += v[DimPayloadLenLog]
+	g[55] += v[DimShannonEntropy]
+	g[56] += v[DimSymbolDensity]
+	if peaks == nil || peaks.hasCleanStruct {
+		g[Dim2xSuppressCleanStruct] = max(g[Dim2xSuppressCleanStruct], v[Dim2xSuppressCleanStruct])
+	}
+	if window.End != 0 {
+		mergeWindowMax(winMax, window)
+	}
+}
+
+func (g *httpShapeMoments) observeZeroRisk(best *[5]float32, hits *[3]float32, winMax *[8]uint8, v *PVec2x, loc ParamLocation, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
+	g.observeZeroRiskAt(best, hits, winMax, v, locationIndex(loc), evidence, window, peaks)
 }
 
 // 88..103 use the request part of the existing protocol block. 104..113
 // hold per-location shares and evidence, followed by cross-field features.
 // No route, host, header name or raw token identity is a model input.
 func (g *HTTPGlobalVector) finish(w *HTTPRegionWorkspace, n int, count float32) {
-	copy(g[88:104], w.budget.block[:16])
-	if w.sparseActive {
-		g[89] = clamp01(math.Log1p(float64(w.zeroSignalValues)) / math.Log1p(256))
-		g[90] = clamp01(math.Log1p(float64(w.zeroSignalBytes)) / math.Log1p(65536))
+	var c httpGlobalContext
+	c.capture(w, n, count)
+	c.project(g)
+}
+
+func (c *httpGlobalContext) project(g *HTTPGlobalVector) {
+	n := c.fields
+	copy(g[88:104], c.request[:])
+	if c.sparseActive {
+		g[89] = clamp01(math.Log1p(float64(c.zeroSignalValues)) / math.Log1p(256))
+		g[90] = clamp01(math.Log1p(float64(c.zeroSignalBytes)) / math.Log1p(65536))
 	}
-	g[117] = w.budget.block[Dim2xHTTPWAFBypassHdr-88]
-	g[118], g[119] = count, httpBit(w.frame.batch.stats.Incomplete)
+	g[117] = c.anomaly
+	g[118], g[119] = c.count, httpBit(c.incomplete)
 	if n == 0 {
 		return
 	}
-	t := &w.totals
+	t := &c.totals
 	// Splitting a Cookie header creates several values from a single
 	// metadata field. When only unranked Cookie fragments survive sparse
 	// selection, include their surrounding header context. Never let a
 	// skipped header alter the window of an independently active field.
-	active := n - w.zeroSignalValues
-	if w.sparseActive && w.collectWindows && t.first == 0 && active > 0 && active == w.activeCookieValues && w.zeroSignalValues != 0 {
-		for i, v := range w.zeroSigWindow {
-			g[40+i] = max(g[40+i], v)
+	active := n - c.zeroSignalValues
+	if c.sparseActive && c.collectWindows && t.first == 0 && active > 0 && active == c.activeCookieValues && c.zeroSignalValues != 0 {
+		const scale = 1.0 / 64
+		for i, x := range c.zeroSigWinMax {
+			if x != 0 {
+				if v := float32(x) * scale; v > g[40+i] {
+					g[40+i] = v
+				}
+			}
 		}
 	}
 	inv := 1 / float32(n)
 	if active > 0 {
-		if w.sparseActive && w.zeroSignalValues > 0 {
+		if c.sparseActive && c.zeroSignalValues > 0 {
 			for idx := 0; idx < 6; idx++ {
-				if w.zeroSigPeaks[idx] > g[idx] {
-					g[idx] = w.zeroSigPeaks[idx]
+				if c.zeroSigPeaks[idx] > g[idx] {
+					g[idx] = c.zeroSigPeaks[idx]
 				}
-				g[48+idx] += w.zeroSigSums[idx]
+				g[48+idx] += c.zeroSigSums[idx]
 			}
-			if w.zeroSigPeaks[DimPayloadLenLog] > g[DimPayloadLenLog] {
-				g[DimPayloadLenLog] = w.zeroSigPeaks[DimPayloadLenLog]
+			if c.zeroSigPeaks[DimPayloadLenLog] > g[DimPayloadLenLog] {
+				g[DimPayloadLenLog] = c.zeroSigPeaks[DimPayloadLenLog]
 			}
-			if w.zeroSigPeaks[DimShannonEntropy] > g[DimShannonEntropy] {
-				g[DimShannonEntropy] = w.zeroSigPeaks[DimShannonEntropy]
+			if c.zeroSigPeaks[DimShannonEntropy] > g[DimShannonEntropy] {
+				g[DimShannonEntropy] = c.zeroSigPeaks[DimShannonEntropy]
 			}
-			g[54] += w.zeroSigSums[6]
-			g[55] += w.zeroSigSums[7]
+			g[54] += c.zeroSigSums[6]
+			g[55] += c.zeroSigSums[7]
 		}
 		for j := 48; j < 60; j++ {
 			g[j] *= inv
@@ -248,11 +381,11 @@ func (g *HTTPGlobalVector) finish(w *HTTPRegionWorkspace, n int, count float32) 
 	g[124] = httpBit(n > t.groups)
 	g[125] = httpBit(t.typeConflict)
 	g[126] = float32(n-t.groups) * inv
-	g[127] = clamp01(math.Log1p(float64(w.budget.used-t.identifierBytes)/float64(n)) / math.Log1p(4096))
+	g[127] = clamp01(math.Log1p(float64(c.used-t.identifierBytes)/float64(n)) / math.Log1p(4096))
 }
 
 // Four independent peak comparisons per iteration.
-func (g *HTTPGlobalVector) peak4(v *PVec2x, i int) {
+func (g *httpShapeMoments) peak4(v *PVec2x, i int) {
 	g[i] = max(g[i], v[i])
 	g[i+1] = max(g[i+1], v[i+1])
 	g[i+2] = max(g[i+2], v[i+2])
@@ -263,8 +396,9 @@ func (g *HTTPGlobalVector) peak4(v *PVec2x, i int) {
 // peaks is cheaper than the unrolled full update. Global means, field
 // maxima and policy observations have other readers and stay independent.
 type httpPeakPlan struct {
-	dims          [8]uint8
-	always, total int
+	dims           [8]uint8
+	always, total  int
+	hasCleanStruct bool
 }
 
 type httpPoolPlan struct {
@@ -305,6 +439,11 @@ func planHTTPPeaks(mask featureplan.FeatureMask) *httpPeakPlan {
 		}
 		if span[0] == 76 {
 			p.always = p.total
+		}
+	}
+	for _, j := range p.dims[:p.always] {
+		if j == Dim2xSuppressCleanStruct {
+			p.hasCleanStruct = true
 		}
 	}
 	return &p

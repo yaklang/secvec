@@ -204,7 +204,7 @@ func syntaxQuality(t *ragel.SyntaxSummary) int {
 	return 3
 }
 
-func syntaxSource(sc *ragel.Scratch, field *ragel.FieldSyntax, track StructureTrack, from, to uint32) (uint32, uint32) {
+func syntaxSource(facts *ragel.SyntaxFacts, field *ragel.FieldSyntax, track StructureTrack, from, to uint32) (uint32, uint32) {
 	if track == StructureField {
 		a, b, ok := field.RawRange(from, to)
 		if ok {
@@ -215,7 +215,7 @@ func syntaxSource(sc *ragel.Scratch, field *ragel.FieldSyntax, track StructureTr
 	kinds := [structureTracks]ragel.TrackKind{
 		StructureRaw: ragel.TrackRaw, StructureNormalized: ragel.TrackDecoded, StructureBase64: ragel.TrackBase64,
 	}
-	a, b, ok := sc.TrackRawRange(kinds[track], int(from), int(to))
+	a, b, ok := facts.TrackRawRange(kinds[track], int(from), int(to))
 	if !ok {
 		return 0, 0
 	}
@@ -231,22 +231,49 @@ func (dst *TrackStructure) observe(t *ragel.SyntaxSummary) {
 	}
 }
 
-func projectStructure(sc *ragel.Scratch, out *StructureProjection) {
-	projectTracks(sc, out, false)
+// Optional grammar consumers share caller-owned projection memory. An
+// ordinary field, a full projection and a multiple-view ranker have
+// different demands. Only reserve space for active subscriptions.
+type structureBuffers struct {
+	retained     *coordinateFacts
+	input        structureInput
+	visitor      *ragel.InterpretationStorage
+	alternatives *interpretationInputs
+}
+
+func (b *structureBuffers) viewStorage() *ragel.InterpretationStorage {
+	if b.visitor == nil {
+		b.visitor = new(ragel.InterpretationStorage)
+	}
+	return b.visitor
+}
+func (b *structureBuffers) inputs() *interpretationInputs {
+	if b.alternatives == nil {
+		b.alternatives = new(interpretationInputs)
+	}
+	return b.alternatives
 }
 
 // Select the same principal track for compact inference diagnostics
-// and detached exports. The returned summaries are borrowed.
-func structureSummaries(sc *ragel.Scratch, extraField bool) (tracks [structureTracks]*ragel.SyntaxSummary, field *ragel.FieldSyntax, primary StructureTrack) {
-	raw := sc.TrackSyntax(ragel.TrackRaw)
+// and detached exports. Preserve identity when no decoder forked.
+type structureInput struct {
+	summaries [structureTracks]ragel.SyntaxSummary
+	mapping   ragel.FieldSyntax
+}
+
+func (b *structureInput) selectTracks(src *ragel.SyntaxFacts, extraField bool) (tracks [structureTracks]*ragel.SyntaxSummary, field *ragel.FieldSyntax, primary StructureTrack) {
+	raw := src.Raw.Summary.Read(&b.summaries[StructureRaw])
 	if raw == nil {
 		return
 	}
 	tracks[StructureRaw] = raw
-	tracks[StructureNormalized] = sc.TrackSyntax(ragel.TrackDecoded)
-	tracks[StructureBase64] = sc.TrackSyntax(ragel.TrackBase64)
-	field = sc.FieldSyntax()
+	tracks[StructureNormalized] = src.Decoded.Summary.Read(&b.summaries[StructureNormalized])
+	tracks[StructureBase64] = src.Base64.Summary.Read(&b.summaries[StructureBase64])
+	field = src.Mapping(&b.mapping, &b.summaries[StructureField])
 	if field != nil {
+		if src.Shared {
+			field.Summary = raw
+		}
 		tracks[StructureField] = field.Summary
 	}
 	best := syntaxQuality(raw)
@@ -266,9 +293,9 @@ func structureSummaries(sc *ragel.Scratch, extraField bool) (tracks [structureTr
 
 // An additional cookie hypothesis is visible to FieldView. It must
 // not displace the legacy winning track or change the 128 coordinates.
-func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool) {
+func (input *structureInput) projectTracks(facts *ragel.SyntaxFacts, out *StructureProjection, extraField bool) {
 	*out = StructureProjection{FieldErrorAt: -1}
-	tracks, field, primary := structureSummaries(sc, extraField)
+	tracks, field, primary := input.selectTracks(facts, extraField)
 	raw := tracks[StructureRaw]
 	if raw == nil {
 		return
@@ -278,11 +305,11 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 		out.FieldEncoding, out.FieldErrorAt, out.FieldChanges, out.Mapped, out.MapLimited = field.Encoding, field.ErrorAt, field.Changes, field.Mapped, field.MapLimited
 	}
 	out.LeafCount, out.LeafBody = raw.Markup.LeafCount, raw.Markup.LeafBody
-	if x := sc.XMLContent(ragel.TrackRaw); x != nil {
+	if x := facts.Raw.XML.Copy(); x != nil {
 		out.XMLContent = *x
 	}
 	if tracks[StructureBase64] != nil {
-		offset, repeated := sc.Base64Boundary()
+		offset, repeated := facts.Base64Boundary()
 		out.Base64Boundary, out.Base64Repeated = uint16(offset), repeated
 	}
 	for i, t := range tracks {
@@ -294,31 +321,31 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 		for j, event := range t.Evidence[:t.Retained] {
 			a := &dst.Evidence[j]
 			a.Event = event
-			a.RawFrom, a.RawTo = syntaxSource(sc, field, StructureTrack(i), event.From, event.To)
+			a.RawFrom, a.RawTo = syntaxSource(facts, field, StructureTrack(i), event.From, event.To)
 		}
 	}
 	v := &out.Vector
-	if p := sc.FieldProfile(); p != nil {
-		out.Field.project(sc, p, raw, field)
+	if p := facts.Profile.Copy(); p != nil {
+		out.Field.project(facts, p, raw, field)
 	}
-	if sc.TrackFootprint(ragel.TrackRaw) != nil {
-		out.Footprint.project(sc)
+	if facts.Raw.Footprint.Present() {
+		out.Footprint.project(facts)
 	}
-	if rawSequence := sc.TrackSequence(ragel.TrackRaw); rawSequence != nil {
-		out.projectSequence(sc, &tracks, rawSequence)
+	if rawSequence := facts.Raw.Sequence.Copy(); rawSequence != nil {
+		out.projectSequence(facts, &tracks, rawSequence)
 	}
-	if a := sc.MarkupRelations(ragel.TrackRaw); a != nil {
-		out.Markup.project(sc, &tracks, a)
+	if a := facts.Raw.Markup.Copy(); a != nil {
+		out.Markup.project(facts, &tracks, a)
 	}
-	if a := sc.ResourceRelations(ragel.TrackRaw); a != nil {
-		out.projectResources(sc, field, &tracks, a)
+	if a := facts.Raw.Resources.Copy(); a != nil {
+		out.projectResources(facts, field, &tracks, a)
 	}
-	if a := sc.JavaScriptRelations(ragel.TrackRaw); a != nil {
-		out.Script.project(sc, &tracks, a)
+	if a := facts.Raw.Script.Copy(); a != nil {
+		out.Script.project(facts, &tracks, a)
 	}
-	if a := sc.SQLRelations(ragel.TrackRaw); a != nil {
-		out.SQLRoles.project(sc, &tracks, a)
-		out.projectSQLRelations(sc, field, a)
+	if a := facts.Raw.SQL.Copy(); a != nil {
+		out.SQLRoles.project(facts, &tracks, a)
+		out.projectSQLRelations(facts, field, a)
 	}
 	t := tracks[out.Primary]
 	projectGrammar(v, t)
@@ -326,11 +353,11 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 		tracks[StructureField] = nil
 	}
 	projectTrackDelta(v, &tracks, out)
-	if a := sc.HTMLAttributes(ragel.TrackRaw); a != nil {
-		out.projectHTMLAttributes(sc, field, a)
+	if a := facts.Raw.Attributes.Copy(); a != nil {
+		out.projectHTMLAttributes(facts, field, a)
 	}
-	if inner := sc.InnerSyntax(ragel.TrackRaw); inner != nil {
-		out.projectInner(sc, field, inner)
+	if inner := facts.Raw.Inner.Copy(); inner != nil {
+		out.projectInner(facts, field, inner)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"math/bits"
+	"sync"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -31,22 +32,15 @@ func EmbedContentViews(raw []byte) (ContentViews, error) {
 }
 
 func embedContent(raw []byte, out *ContentViews) (ContentVector, error) {
-	if len(raw) == 0 || len(raw) > math.MaxInt32 {
-		return ContentVector{}, errors.New("secvec: content region length outside 1..2^31-1")
-	}
-	e := getRulesEngine()
-	w := e.acquireWorkspace()
-	defer e.releaseWorkspace(w)
-	opt := summaryStreamOptions(e, len(raw))
-	opt.ContentMinBytes = 1
-	if _, err := e.prog.ScanStream(raw, 0, opt, w.sc); err != nil {
+	var obs ContentObservation
+	if err := obs.Read(raw, ContentDetailed, false); err != nil {
 		return ContentVector{}, err
 	}
 	if out != nil {
-		*out = describeViews(e, w.sc, summaryDecodeBytes, ContentDetailed)
+		*out = obs.Views()
 		return out.Raw.Vector, nil
 	}
-	return projectContent(e, w.sc, summaryDecodeBytes), nil
+	return obs.Vector(), nil
 }
 
 func contentLog(n int) float64 {
@@ -94,14 +88,8 @@ func contentBit(b bool) float32 {
 	return 0
 }
 
-// projectContent only reads counters and first-pass recognizers while
-// the lane is live. In particular it never reads raw, NormBytes or a
-// classifier verdict. Invalid UTF-8 has no inferred script proportions.
-func projectContent(e *payloadRulesEngine, sc *ragel.Scratch, decodeLimit int) (v ContentVector) {
-	c := sc.ContentStats()
-	s := &sc.Stats
-	f := sc.ContentHistogram(ragel.TrackRaw)
-	if f == nil {
+func projectContentCounts(s *ragel.StreamStats, c *ragel.ContentStats, f, nf *[256]uint32, lex *[16]float32, decodeLimit int) (v ContentVector) {
+	if f == nil || s == nil {
 		return
 	}
 	// On the compact path recover the scalar count from the UTF-8
@@ -213,7 +201,7 @@ func projectContent(e *payloadRulesEngine, sc *ragel.Scratch, decodeLimit int) (
 	v[47] = float32(f['<']+f['>']) * inv
 
 	// Raw lexical counters are collected before the genre suppressors.
-	contentLexical((*[16]float32)(v[48:64]), e, sc, ragel.TrackRaw)
+	copy(v[48:64], lex[:])
 	for i, cnt := range c.WordLengths {
 		v[64+i] = float32(cnt) * words
 	}
@@ -237,7 +225,7 @@ func projectContent(e *payloadRulesEngine, sc *ragel.Scratch, decodeLimit int) (
 	v[89] = contentBit(n > decodeLimit)
 	v[90] = float32(s.URLEncBytes) * inv
 	v[91] = float32(s.HTMLEntCount+s.HexUniEsc) * inv
-	if nf := sc.ContentHistogram(ragel.TrackDecoded); nf != nil && n <= decodeLimit {
+	if nf != nil && n <= decodeLimit {
 		d, _ := histogramEntropy(nf, s.NormByteMask, s.NormLen)
 		v[92] = float32(d / 8)
 		v[93] = float32((d - h) / 8)
@@ -247,13 +235,186 @@ func projectContent(e *payloadRulesEngine, sc *ragel.Scratch, decodeLimit int) (
 	return
 }
 
-func contentLexical(v *[16]float32, e *payloadRulesEngine, sc *ragel.Scratch, tr ragel.TrackKind) {
-	sl, g := &e.slots, &e.flags
+func contentLexical(v *[16]float32, sl *payloadSlotIDs, g *payloadFlagIDs, acts ragel.ActionFacts, tr ragel.TrackKind) {
 	for i, id := range [...]ragel.SlotID{sl.jsModuleHdr, sl.jsIdioms, sl.js0xRefs, sl.srcDecls, sl.srcKeywords, sl.mdMarkers, sl.htmlBlocks, sl.proseWords} {
-		x := float32(max(0, sc.TrackSlot(tr, id)))
+		x := float32(max(0, acts.Slot(tr, id)))
 		v[i] = x / (2 + x)
 	}
 	for i, id := range [...]ragel.FlagID{g.standaloneSQL, g.leadingCode, g.leadingComment, g.leadingMarkup, g.morphOuterJSON, g.xmlCloseTag, g.uriSchemeHTTP, g.morphCleanEmail} {
-		v[8+i] = contentBit(sc.TrackHasFlag(tr, id))
+		v[8+i] = contentBit(acts.Flag(tr, id))
 	}
+}
+
+// ContentDecodeLimit bounds the auxiliary view of a complete content field.
+const ContentDecodeLimit = summaryDecodeBytes
+
+// ContentObservation owns the measurements needed to project raw and
+// normalized vectors after the field reader has advanced. It retains no
+// field bytes, action handles or workspace. The zero value has no result.
+type ContentObservation struct {
+	stats                 ragel.StreamStats
+	detail                ragel.ContentStats
+	raw, normalized       [256]uint32
+	rawLex, normalizedLex [16]float32
+	shape                 ContentShape
+	mode                  ContentMode
+	limit                 int
+	hasNormalized         bool
+}
+
+// Capture detaches measurements during a payload action delivery. A
+// different program, expired action or missing raw histogram clears o.
+// The decode limit must match the producer's declared coverage.
+func (o *ContentObservation) Capture(a ragel.FlowActions, limit int) bool {
+	if o == nil {
+		return false
+	}
+	*o = ContentObservation{}
+	if limit < 0 || a.Status() != 0 {
+		return false
+	}
+	prog, ids := declaredPayload()
+	if !a.FromProgram(prog) || !a.ContentHistogram(ragel.TrackRaw, &o.raw) {
+		return false
+	}
+	o.stats = a.Statistics()
+	o.mode = ContentCompact
+	o.limit = limit
+	if c, ok := a.ContentStats(); ok {
+		o.detail = c
+		o.mode = ContentDetailed
+	}
+	acts := a.Results()
+	o.shape = measureContentShape(&ids.flags, &o.stats, acts)
+	contentLexical(&o.rawLex, &ids.slots, &ids.flags, acts, ragel.TrackRaw)
+	if o.stats.BytesTotal <= limit && o.stats.HasDecoded && o.stats.NormLen > 0 {
+		o.hasNormalized = a.ContentHistogram(ragel.TrackDecoded, &o.normalized)
+		contentLexical(&o.normalizedLex, &ids.slots, &ids.flags, acts, ragel.TrackDecoded)
+	}
+	return true
+}
+
+// Vector computes the raw vector without consuming field bytes.
+func (o *ContentObservation) Vector() ContentVector {
+	if o == nil || o.mode == ContentOff {
+		return ContentVector{}
+	}
+	var c *ragel.ContentStats
+	if o.mode == ContentDetailed {
+		c = &o.detail
+	}
+	var norm *[256]uint32
+	if o.hasNormalized {
+		norm = &o.normalized
+	}
+	return projectContentCounts(&o.stats, c, &o.raw, norm, &o.rawLex, o.limit)
+}
+
+// Views computes both vectors. Incomplete retains the original projection
+// contract even if the decoder did not emit any bytes.
+func (o *ContentObservation) Views() (v ContentViews) {
+	if o == nil || o.mode == ContentOff {
+		return
+	}
+	v.Raw = ContentProfile{Mode: o.mode, Bytes: o.stats.BytesTotal, Vector: o.Vector(), Shape: o.shape}
+	if v.beginNormalized(&o.stats, o.limit) {
+		v.Normalized = projectNormalizedCounts(&o.stats, &o.normalizedLex)
+	}
+	return
+}
+
+// Read measures an independent, complete field. Use Capture instead to
+// consume the current pass in an existing action subscription.
+func (o *ContentObservation) Read(raw []byte, mode ContentMode, pureGo bool) error {
+	return o.read(raw, mode, pureGo, nil)
+}
+
+// ReadDerived additionally copies any materialized views for offline
+// checks. It does not request another scan or extend the decode budget.
+func (o *ContentObservation) ReadDerived(raw []byte, mode ContentMode, pureGo bool) (v ragel.DerivedViews, err error) {
+	err = o.read(raw, mode, pureGo, &v)
+	return
+}
+
+var contentSessionPool = sync.Pool{New: func() any { return new(FieldSession) }}
+
+func (o *ContentObservation) read(raw []byte, mode ContentMode, _ bool, views *ragel.DerivedViews) error {
+	if o == nil {
+		return errors.New("secvec: missing content destination")
+	}
+	*o = ContentObservation{}
+	if len(raw) == 0 || len(raw) > math.MaxInt32 {
+		return errors.New("secvec: content region length outside 1..2^31-1")
+	}
+	if mode != ContentCompact && mode != ContentDetailed {
+		return errors.New("secvec: invalid observation mode")
+	}
+	session := contentSessionPool.Get().(*FieldSession)
+	defer contentSessionPool.Put(session)
+	if err := session.ResetPayloadFacts(0, func(FieldResult) {}); err != nil {
+		return err
+	}
+	var ok bool
+	if err := session.ObserveActions(func(fa FieldActionFacts) {
+		ok = o.Capture(fa.Actions, ContentDecodeLimit)
+		if views != nil {
+			*views = ragel.DerivedViews{}
+		}
+	}); err != nil {
+		return err
+	}
+	if _, err := session.Feed(raw, true); err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("secvec: content measurements unavailable")
+	}
+	return nil
+}
+
+// PayloadSummaryReader runs complete-field observations through a reusable
+// FieldSession. The caller owns one reader. Close it after use.
+type PayloadSummaryReader struct {
+	session FieldSession
+	ready   bool
+	busy    bool
+}
+
+// NewPayloadSummaryReader allocates a FieldSession-backed summary reader.
+func NewPayloadSummaryReader(_ bool) (*PayloadSummaryReader, error) {
+	return &PayloadSummaryReader{ready: true}, nil
+}
+
+// Scan delivers one compact observation, borrowed until visit returns.
+func (r *PayloadSummaryReader) Scan(input []byte, visit func(ragel.FlowActions)) error {
+	if r == nil || r.busy || !r.ready {
+		return errors.New("secvec: invalid summary delivery")
+	}
+	r.busy = true
+	defer func() { r.busy = false }()
+	if err := r.session.ResetPayloadFacts(0, func(FieldResult) {}); err != nil {
+		return err
+	}
+	if visit != nil {
+		if err := r.session.ObserveActions(func(fa FieldActionFacts) {
+			visit(fa.Actions)
+		}); err != nil {
+			return err
+		}
+	}
+	_, err := r.session.Feed(input, true)
+	return err
+}
+
+// Close releases the session. Closing from a delivery is rejected.
+func (r *PayloadSummaryReader) Close() error {
+	if r == nil {
+		return nil
+	}
+	if r.busy {
+		return errors.New("secvec: summary delivery in progress")
+	}
+	r.session = FieldSession{}
+	r.ready = false
+	return nil
 }

@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 // The carrier grammar must yield a single invocation. Never search a
 // title, a SQL data literal or an arbitrary record for an executable.
 func embeddedOperation(b []byte) bool {
@@ -29,7 +31,7 @@ func embeddedOperation(b []byte) bool {
 			return false
 		}
 		key, value, ok := takeOperand(query, '=')
-		return ok && variableName(key) && quotedOperation(value)
+		return ok && fieldplan.TokenUnit(key).HasAny(fieldplan.UnitVariable) && quotedOperation(value)
 	}
 	return false
 }
@@ -46,7 +48,7 @@ func quotedOperation(value []byte) bool {
 		return false
 	}
 	head = head[:len(head)-1]
-	if len(head) != 0 && !nativeName(head) && !decimalWord(head) {
+	if len(head) != 0 && !fieldplan.TokenUnit(head).HasAny(fieldplan.UnitNativeName|fieldplan.UnitDecimal) {
 		return false
 	}
 	cmd = trimScalar(cmd)

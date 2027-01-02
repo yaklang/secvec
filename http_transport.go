@@ -6,213 +6,165 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"io"
-	"strconv"
 	"sync"
+
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 )
 
-// decodeChunkedHTTPBody preserves the best-effort legacy prefix API.
-func decodeChunkedHTTPBody(raw []byte, maxBytes int) ([]byte, int, bool) {
-	return readHTTPChunks(raw, maxBytes, nil)
+// HTTPChunkObservation includes the protocol outcome and the screening
+// issues. An available prefix alone cannot prove that the frame ended.
+type HTTPChunkObservation struct {
+	plans.ChunkProjection
+	Stats HTTPScanStats
 }
 
-// readHTTPChunks consumes the final zero chunk even at the exact output
-// limit. In screening mode, a prefix can contribute evidence but cannot
-// establish complete coverage. The input contains one HTTP message.
-func readHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) ([]byte, int, bool) {
+// ObserveHTTPChunks runs a single independent transfer observation. A
+// positive field limit enables the bounded region accounting for trailers.
+// Live requests subscribe inside the transport path, without replay.
+func ObserveHTTPChunks(raw []byte, maxBytes, fields int) HTTPChunkObservation {
+	var pb httpParamBatch
 	if maxBytes <= 0 {
 		maxBytes = maxDeobfuscatedHTTPBodyBytes
 	}
-	rem := bytes.TrimLeft(raw, "\r\n \t")
-	if screen != nil && len(rem) != len(raw) {
-		screen.stats.mark(HTTPChunkFraming)
-		screen.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
-		screen.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
+	if fields > 0 {
+		pb.regions = &httpRegionBudget{screen: true, maxFields: fields, maxBytes: maxBytes, decodeBytes: maxBytes}
 	}
-	var out []byte
-	micro := 0
-	for len(rem) > 0 {
-		nl := bytes.IndexByte(rem, '\n')
-		if nl < 0 {
-			break
-		}
-		line := rem[:nl]
-		rem = rem[nl+1:]
-		if len(line) > 0 && line[len(line)-1] == '\r' {
-			line = line[:len(line)-1]
-		} else if screen != nil {
+	pb.init()
+	v := projectHTTPChunks(raw, maxBytes, &pb)
+	return HTTPChunkObservation{ChunkProjection: v, Stats: pb.stats}
+}
+
+func projectHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) plans.ChunkProjection {
+	if screen == nil {
+		return plans.ReadChunks(raw, maxBytes, nil)
+	}
+	hooks := plans.ChunkObserver{
+		Reserve: screen.decodeSpace,
+		Size:    screen.observeChunkLine,
+		Leading: func() {
 			screen.stats.mark(HTTPChunkFraming)
-			screen.wireIntegrity.smuggling |= HTTPSmuggleBareLF
-			screen.wireIntegrity.recordFallback(wireAlertSmuggling, -1)
-		}
-		size, ext, hasExt := bytes.Cut(line, []byte(";"))
-		hex := bytes.Trim(size, " \t")
-		if screen != nil {
-			// Optional whitespace may precede an extension delimiter.
-			badSize := len(hex) != len(size) && (!hasExt || size[0] == ' ' || size[0] == '\t')
-			badExt := hasExt && !validChunkExtensions(ext)
-			if badSize || badExt {
-				screen.stats.mark(HTTPChunkFraming)
-			}
-			badChunkSyntax := badSize || len(hex) == 0 || !isHexSlice(hex) || hex[0] == '-' || hex[0] == '+' ||
-				httpHasPrefixFold(hex, "0x") || len(hex) >= 8 || (len(hex) >= 2 && hex[0] == '0' && hex[1] == '0')
-			if badChunkSyntax || badExt {
-				screen.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
-				screen.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
-			}
-		}
-		n, err := strconv.ParseUint(string(hex), 16, 63)
-		if err != nil {
-			break
-		}
-		if n == 0 {
-			if screen != nil {
-				if hasExt {
-					screen.wireIntegrity.recordFallback(wireAlertSmuggling, -1)
-				}
-				screen.chunkTrailers(rem)
-			}
-			return out, micro, true
-		}
-		if screen != nil && hasExt {
-			screen.wireIntegrity.recordFallback(wireAlertSmuggling, -1)
-		}
-		if n <= 3 {
-			micro++
-		}
-		take := int(min(n, uint64(len(rem)), uint64(maxBytes-len(out))))
-		if out == nil {
-			out = screen.decodeSpace(min(len(rem), maxBytes, max(take, 4096)))
-		}
-		if screen != nil && screen.regions != nil && screen.regions.source != nil {
-			t := screen.regions.source
-			t.chunk(t.BodyStart+(len(raw)-len(rem)), len(out), take)
-		}
-		out = append(out, rem[:take]...)
-		if uint64(take) < n {
-			if screen != nil {
-				if uint64(len(rem)) < n {
-					screen.stats.mark(HTTPChunkFraming)
-					if idx0 := bytes.Index(rem, []byte("\r\n0\r\n")); idx0 >= 0 {
-						trPart := rem[idx0+5:]
-						if bytes.Equal(trPart, []byte("\r\n")) || hasForbiddenTrailerLineInSlice(trPart) || hasEmbeddedHTTPRequestLine(rem) {
-							screen.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
-							screen.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
-						}
-					}
-				}
-				if len(out) == maxBytes {
-					screen.stats.mark(HTTPBodyDecodeLimit)
-				}
-			}
-			return out, micro, true
-		}
-		rem = rem[take:]
-		if bytes.HasPrefix(rem, []byte("\r\n")) {
-			rem = rem[2:]
-		} else {
-			if screen != nil {
-				screen.stats.mark(HTTPChunkFraming)
-			}
-			if len(rem) > 0 && rem[0] == '\r' {
-				rem = rem[1:]
-			}
-			if len(rem) > 0 && rem[0] == '\n' {
-				rem = rem[1:]
-			}
-		}
+			screen.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+			screen.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
+		},
+		Short:   func(at int) { screen.shortChunk(raw[at:]) },
+		Trailer: func(h ragel.PropertyEvent) { screen.chunkTrailer(raw, h) },
 	}
-	if screen != nil {
+	if screen.regions != nil && screen.regions.source != nil {
+		t := screen.regions.source
+		hooks.Data = func(d ragel.GrammarSpan) { t.chunk(t.BodyStart+d.RawStart, d.Start, d.End-d.Start) }
+	}
+	v := plans.ReadChunks(raw, maxBytes, &hooks)
+	f := v.Facts
+	if f.BadSeparator || (!f.Complete && !v.Partial) {
 		screen.stats.mark(HTTPChunkFraming)
 	}
-	return out, micro, len(out) != 0
+	if v.Limited {
+		screen.stats.mark(HTTPBodyDecodeLimit)
+	}
+	if f.TrailerLimited {
+		screen.stats.mark(HTTPFieldLimit)
+	}
+	if f.Complete && v.Consumed < len(raw) {
+		screen.chunkSurplus(raw[v.Consumed:])
+	}
+	return v
+}
+
+func (pb *httpParamBatch) observeChunkLine(l ragel.ChunkLine) {
+	if l.BareLF {
+		pb.stats.mark(HTTPChunkFraming)
+		pb.wireIntegrity.smuggling |= HTTPSmuggleBareLF
+		pb.wireIntegrity.recordFallback(wireAlertSmuggling, -1)
+	}
+	if l.Padded || l.BadExtension {
+		pb.stats.mark(HTTPChunkFraming)
+	}
+	if l.Padded || l.BadExtension || l.BadSize || l.Digits >= 8 || l.Zeroes >= 2 {
+		pb.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+		pb.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
+	}
+	if l.Extension && !l.BadSize {
+		pb.wireIntegrity.recordFallback(wireAlertSmuggling, -1)
+	}
+}
+
+// An opaque short chunk can have a tentative tail. Its fields never
+// participate in the committed trailer set or in transfer decoding.
+func (pb *httpParamBatch) shortChunk(fragment []byte) {
+	pb.stats.mark(HTTPChunkFraming)
+	var fields [8]ragel.PropertyEvent
+	t, err := plans.RequestChunks().InspectTail(fragment, 0, fields[:])
+	if err != nil || !t.Found {
+		return
+	}
+	conflict := t.Empty
+	for _, h := range fields[:t.Fields] {
+		if plans.ForbiddenTrailer(h.ID) {
+			conflict = true
+			break
+		}
+	}
+	if conflict || hasEmbeddedHTTPRequestLine(fragment) {
+		pb.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
+		pb.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
+	}
+}
+
+func (pb *httpParamBatch) chunkSurplus(rem []byte) {
+	pb.stats.mark(HTTPChunkFraming)
+	if hasEmbeddedHTTPRequestLine(rem) || httpHasPrefixFold(trimASCIISpaceBytes(rem), "<script") {
+		pb.wireIntegrity.smuggling |= HTTPSmuggleEmbeddedRequest
+		surplus := rem[:min(len(rem), 1024)]
+		if pb.regions == nil || (len(surplus) <= pb.regions.decodeBytes && !pb.skipRegion(LocBody, len(surplus))) {
+			prev := len(pb.slots)
+			pb.addWholeValue(LocBody, "_smuggled", pb.fieldString(surplus), surplus)
+			if len(pb.slots) > prev {
+				pb.wireIntegrity.recordEmbeddedSmuggle(len(pb.slots)-1, LocBody)
+			}
+		}
+	}
 }
 
 // Trailer fields are independent header regions. They cannot override the
 // framing and decoding decisions already taken for this request.
-func (pb *httpParamBatch) chunkTrailers(rem []byte) {
-	for len(rem) > 0 {
-		line, rest, ok := bytes.Cut(rem, []byte("\r\n"))
-		if !ok {
-			break
+func (pb *httpParamBatch) chunkTrailer(raw []byte, h ragel.PropertyEvent) {
+	if !h.Valid {
+		line := raw[h.Start:h.End]
+		pb.stats.mark(HTTPMalformedHeader)
+		pb.addWholeValue(LocHeader, "_raw", pb.fieldString(line), line)
+		if h.Delimiter < 0 && isSimpleRecordHeaderName(trimScalar(line)) {
+			pb.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
+			pb.wireIntegrity.recordAlert(wireAlertSmuggling, len(pb.slots)-1, LocHeader)
 		}
-		rem = rest
-		if len(line) == 0 {
-			if len(rem) != 0 {
-				pb.stats.mark(HTTPChunkFraming)
-				if hasEmbeddedHTTPRequestLine(rem) || httpHasPrefixFold(trimASCIISpaceBytes(rem), "<script") {
-					pb.wireIntegrity.smuggling |= HTTPSmuggleEmbeddedRequest
-					surplus := rem[:min(len(rem), 1024)]
-					if pb.regions == nil || (len(surplus) <= pb.regions.decodeBytes && !pb.skipRegion(LocBody, len(surplus))) {
-						prev := len(pb.slots)
-						pb.addBytes(LocBody, "_smuggled", pb.fieldString(surplus), surplus)
-						if len(pb.slots) > prev {
-							pb.wireIntegrity.recordEmbeddedSmuggle(len(pb.slots)-1, LocBody)
-						}
-					}
-				}
-			}
+		return
+	}
+	switch h.Role {
+	case plans.HeaderContentLength, plans.HeaderTransferEncoding, plans.HeaderHost, plans.HeaderContentType, plans.HeaderContentEncoding:
+		pb.stats.mark(HTTPFramingConflict)
+	}
+	key, value := raw[h.NameStart:h.NameEnd], raw[h.ValueStart:h.ValueEnd]
+	prev := len(pb.slots)
+	pb.addWholeValue(LocHeader, pb.fieldString(key), pb.fieldString(value), value)
+	if plans.ForbiddenTrailer(h.ID) {
+		pb.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
+		if len(pb.slots) > prev {
+			pb.wireIntegrity.recordAlert(wireAlertSmuggling, len(pb.slots)-1, LocHeader)
+		}
+		return
+	}
+	for i := 0; i < pb.wireIntegrity.nDeclaredTr; i++ {
+		if httpEqualFold(key, string(pb.wireIntegrity.declaredTr[i])) {
 			return
 		}
-		key, value, found := bytes.Cut(line, []byte(":"))
-		if !found || !httpFieldName(key) {
-			pb.stats.mark(HTTPMalformedHeader)
-			pb.addBytes(LocHeader, "_raw", pb.fieldString(line), line)
-			if !found && isSimpleRecordHeaderName(trimScalar(line)) {
-				pb.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
-				pb.wireIntegrity.recordAlert(wireAlertSmuggling, len(pb.slots)-1, LocHeader)
-			}
-			continue
-		}
-		forbiddenTrailer := isForbiddenChunkTrailerKey(key)
-		switch {
-		case httpEqualFold(key, "content-length"), httpEqualFold(key, "transfer-encoding"),
-			httpEqualFold(key, "host"), httpEqualFold(key, "content-type"), httpEqualFold(key, "content-encoding"):
-			pb.stats.mark(HTTPFramingConflict)
-		}
-		value = bytes.Trim(value, " \t")
-		prev := len(pb.slots)
-		pb.addBytes(LocHeader, pb.fieldString(key), pb.fieldString(value), value)
-		if forbiddenTrailer {
-			pb.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
-			if len(pb.slots) > prev {
-				pb.wireIntegrity.recordAlert(wireAlertSmuggling, len(pb.slots)-1, LocHeader)
-			}
-		} else {
-			declared := false
-			for i := 0; i < pb.wireIntegrity.nDeclaredTr; i++ {
-				if httpEqualFold(key, string(pb.wireIntegrity.declaredTr[i])) {
-					declared = true
-					break
-				}
-			}
-			if !declared && len(pb.slots) > prev {
-				pb.wireIntegrity.recordFallback(wireAlertSmuggling, len(pb.slots)-1)
-			}
-		}
 	}
-	pb.stats.mark(HTTPChunkFraming)
+	if len(pb.slots) > prev {
+		pb.wireIntegrity.recordFallback(wireAlertSmuggling, len(pb.slots)-1)
+	}
 }
 
 func httpEqualFold(b []byte, token string) bool {
 	return len(b) == len(token) && httpHasPrefixFold(b, token)
-}
-
-func hasForbiddenTrailerLineInSlice(b []byte) bool {
-	rem := b
-	for i := 0; i < 8 && len(rem) > 0; i++ {
-		ln, rest, ok := bytes.Cut(rem, []byte("\r\n"))
-		if len(ln) == 0 {
-			break
-		}
-		if k, _, found := bytes.Cut(ln, []byte(":")); found && isForbiddenChunkTrailerKey(trimASCIISpaceBytes(k)) {
-			return true
-		}
-		if !ok {
-			break
-		}
-		rem = rest
-	}
-	return false
 }
 
 func httpFieldName(key []byte) bool {
@@ -233,74 +185,6 @@ func httpTokenLength(key []byte) int {
 	return len(key)
 }
 
-// validChunkExtensions starts after the first semicolon. RFC 9112
-// section 7.1.1 permits token or quoted values. A quoted semicolon
-// belongs to the value. Never expand or retain the value.
-func validChunkExtensions(ext []byte) bool {
-	for {
-		ext = skipHTTPWhitespace(ext)
-		n := httpTokenLength(ext)
-		if n == 0 {
-			return false
-		}
-		ext = ext[n:]
-		if len(ext) == 0 {
-			return true
-		}
-		ext = skipHTTPWhitespace(ext)
-		if len(ext) != 0 && ext[0] == '=' {
-			ext = skipHTTPWhitespace(ext[1:])
-			if len(ext) == 0 {
-				return false
-			}
-			if ext[0] == '"' {
-				n = httpQuotedLength(ext)
-			} else {
-				n = httpTokenLength(ext)
-			}
-			if n == 0 {
-				return false
-			}
-			ext = ext[n:]
-			if len(ext) == 0 {
-				return true
-			}
-			ext = skipHTTPWhitespace(ext)
-		}
-		if len(ext) == 0 || ext[0] != ';' {
-			return false
-		}
-		ext = ext[1:]
-	}
-}
-
-func skipHTTPWhitespace(s []byte) []byte {
-	for len(s) > 0 && (s[0] == ' ' || s[0] == '\t') {
-		s = s[1:]
-	}
-	return s
-}
-
-// The opening quote is known. Both quoted-pair and plain text allow
-// horizontal tabs and obs-text (RFC 9110 section 5.6.4).
-func httpQuotedLength(b []byte) int {
-	for i := 1; i < len(b); i++ {
-		switch b[i] {
-		case '"':
-			return i + 1
-		case '\\':
-			i++
-			if i == len(b) {
-				return 0
-			}
-		}
-		if b[i] < 32 && b[i] != '\t' || b[i] == 127 {
-			return 0
-		}
-	}
-	return 0
-}
-
 // Decode status is independent of prefix availability. A partial member
 // remains useful for detection, but a decoder error is never a clean EOF.
 type httpDecoded struct {
@@ -310,12 +194,7 @@ type httpDecoded struct {
 
 func (d httpDecoded) usable() bool { return len(d.data) > 0 || d.issue == 0 }
 
-func hasGzipHeader(raw []byte) bool {
-	return len(raw) >= 3 && raw[0] == 0x1f && raw[1] == 0x8b && raw[2] == 8
-}
-func hasZlibHeader(raw []byte) bool {
-	return len(raw) >= 2 && raw[0] == 0x78 && (raw[1] == 1 || raw[1] == 0x5e || raw[1] == 0x9c || raw[1] == 0xda)
-}
+func hasGzipHeader(raw []byte) bool { return plans.BodyPrefix(raw) == plans.CodingGzip }
 
 // decodeContent handles a declared coding, or an undeclared but recognizable
 // stream. Never infer prior decompression from text that looks plausible.
@@ -325,26 +204,26 @@ func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
 		return raw, false
 	}
 	var result httpDecoded
+	hints := plans.BodyCoding(raw, coding, true)
 	switch {
 	case len(coding) == 0:
 		switch {
-		case hasGzipHeader(raw):
+		case hints.Prefix == plans.CodingGzip:
 			result = pb.readHTTPGzip(raw, opts.decodeBytes, true)
-		case hasZlibHeader(raw):
+		case hints.Prefix == plans.CodingDeflate:
 			result = pb.readHTTPDeflate(raw, opts.decodeBytes)
 		default:
 			return raw, false
 		}
 		// Magic alone does not prove a coding. Preserve ordinary text
 		// that shares two leading bytes with zlib.
-		if !result.usable() && !hasGzipHeader(raw) {
+		if !result.usable() && hints.Prefix != plans.CodingGzip {
 			return raw, false
 		}
-	case httpEqualFold(coding, "identity"):
+	case hints.Declared == plans.CodingIdentity:
 		return raw, false
-	case httpEqualFold(coding, "gzip"), httpEqualFold(coding, "x-gzip"),
-		httpEqualFold(coding, "identity, gzip"), httpEqualFold(coding, "gzip, identity"):
-		if opts.framing.RecoverPlaintextCoding && !hasGzipHeader(raw) && isRecognizablePlaintextContainer(raw, opts.declaredCT) {
+	case hints.Declared == plans.CodingGzip:
+		if opts.framing.RecoverPlaintextCoding && hints.Prefix != plans.CodingGzip && isRecognizablePlaintextContainer(raw, opts.declaredCT) {
 			pb.stats.DeclaredCodingMismatches++
 			return raw, false
 		}
@@ -352,7 +231,7 @@ func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
 		// together. Validate the entire stream, including CRC and size,
 		// through the same bounded inflater as the original wire path.
 		if opts.framing.RestoreLatin1Binary && !opts.framing.WireMessage && pb.stats.Issues == 0 &&
-			len(raw) >= 4 && len(raw) <= opts.decodeBytes && raw[0] == 0x1f && raw[1] == 0xc2 && raw[2] == 0x8b && raw[3] == 8 {
+			len(raw) <= opts.decodeBytes && hints.Prefix == plans.CodingRestoredGzip {
 			if restored := pb.restoreLatin1(raw); restored != nil {
 				result = pb.readHTTPGzip(restored, opts.decodeBytes, true)
 				if result.issue != 0 {
@@ -366,15 +245,14 @@ func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
 			}
 		}
 		result = pb.readHTTPGzip(raw, opts.decodeBytes, true)
-	case httpEqualFold(coding, "deflate"), httpEqualFold(coding, "x-deflate"),
-		httpEqualFold(coding, "identity, deflate"), httpEqualFold(coding, "deflate, identity"):
-		if opts.framing.RecoverPlaintextCoding && !hasZlibHeader(raw) && isRecognizablePlaintextContainer(raw, opts.declaredCT) {
+	case hints.Declared == plans.CodingDeflate:
+		if opts.framing.RecoverPlaintextCoding && hints.Prefix != plans.CodingDeflate && isRecognizablePlaintextContainer(raw, opts.declaredCT) {
 			pb.stats.DeclaredCodingMismatches++
 			return raw, false
 		}
 		result = pb.readHTTPDeflate(raw, opts.decodeBytes)
 	default:
-		if opts.framing.RecoverPlaintextCoding && (httpEqualFold(coding, "br") || httpEqualFold(coding, "zstd")) &&
+		if opts.framing.RecoverPlaintextCoding && hints.Declared == plans.CodingOther &&
 			isRecognizablePlaintextContainer(raw, opts.declaredCT) {
 			pb.stats.DeclaredCodingMismatches++
 			return raw, false
@@ -391,34 +269,48 @@ func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
 	return result.data, true
 }
 
-// Keep legacy prefix semantics for owned dissections and responses.
-func decompressHTTPBodyBounded(raw, contentEncoding []byte, maxBytes int) ([]byte, bool) {
-	if len(raw) < 2 {
-		return raw, false
-	}
-	if maxBytes <= 0 {
-		maxBytes = maxDeobfuscatedHTTPBodyBytes
-	}
-	if hasGzipHeader(raw) || containsMIMEFoldASCII(contentEncoding, "gzip") {
-		if dec, ok := readGzipBounded(raw, maxBytes); ok {
-			return dec, true
-		}
-	}
-	if hasZlibHeader(raw) || containsMIMEFoldASCII(contentEncoding, "deflate") {
-		if dec, ok := readDeflateBounded(raw, maxBytes); ok {
-			return dec, true
-		}
-	}
-	return raw, false
+// HTTPBodyPrefix reports the available bytes independently of decoding
+// completeness. Data aliases the original input when no prefix was decoded.
+type HTTPBodyPrefix struct {
+	Data    []byte
+	Decoded bool
+	Issue   HTTPScanIssue
 }
 
-func readGzipBounded(raw []byte, maxBytes int) ([]byte, bool) {
-	d := (*httpParamBatch)(nil).readHTTPGzip(raw, maxBytes, false)
-	return d.data, len(d.data) > 0
+// ReadHTTPBodyPrefix decodes a bounded prefix of an isolated body. A
+// nonpositive budget selects the default dissection budget. Callers that
+// require a complete value must check Issue as well as Decoded.
+func ReadHTTPBodyPrefix(raw, encoding []byte, limit int) HTTPBodyPrefix {
+	return readBodyPrefix(raw, encoding, limit, false)
 }
-func readDeflateBounded(raw []byte, maxBytes int) ([]byte, bool) {
-	d := (*httpParamBatch)(nil).readHTTPDeflate(raw, maxBytes)
-	return d.data, len(d.data) > 0
+func readBodyPrefix(raw, encoding []byte, limit int, response bool) (v HTTPBodyPrefix) {
+	v.Data = raw
+	if len(raw) < 2 {
+		return
+	}
+	if limit <= 0 {
+		limit = maxDeobfuscatedHTTPBodyBytes
+	}
+	hints := plans.BodyCoding(raw, encoding, false)
+	if response && len(encoding) == 0 && hints.Prefix != plans.CodingGzip {
+		return
+	}
+	kinds := hints.Prefix | hints.Declared
+	if kinds&plans.CodingGzip != 0 {
+		d := (*httpParamBatch)(nil).readHTTPGzip(raw, limit, false)
+		if len(d.data) > 0 {
+			return HTTPBodyPrefix{Data: d.data, Decoded: true, Issue: d.issue}
+		}
+		v.Issue |= d.issue
+	}
+	if kinds&plans.CodingDeflate != 0 {
+		d := (*httpParamBatch)(nil).readHTTPDeflate(raw, limit)
+		if len(d.data) > 0 {
+			return HTTPBodyPrefix{Data: d.data, Decoded: true, Issue: v.Issue | d.issue}
+		}
+		v.Issue |= d.issue
+	}
+	return
 }
 
 type httpGzipReader struct {
@@ -488,18 +380,11 @@ func (pb *httpParamBatch) readHTTPDeflate(raw []byte, maxBytes int) httpDecoded 
 	return result
 }
 
-// Read one byte past the limit to distinguish exact fits from truncated
-// prefixes, and to force the reader to verify its checksum at EOF.
-func readAllBounded(r io.Reader, maxBytes int) httpDecoded {
-	var buf [4096]byte
-	return (*httpParamBatch)(nil).readBounded(r, maxBytes, buf[:])
-}
-
 func (pb *httpParamBatch) readBounded(r io.Reader, maxBytes int, buf []byte) httpDecoded {
 	var out []byte
 	for {
 		remaining := maxBytes - len(out)
-		n, err := r.Read(buf[:min(len(buf), remaining+1)])
+		n, err := r.Read(buf[:min(len(buf)-1, remaining)+1])
 		if n > 0 {
 			if out == nil {
 				out = pb.decodeSpace(min(maxBytes, max(n*2, 512)))

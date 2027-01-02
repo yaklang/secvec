@@ -17,10 +17,6 @@ type canonicalView struct {
 	nestedLayers       int
 }
 
-func (cv *canonicalView) reset() {
-	*cv = canonicalView{}
-}
-
 func (cv *canonicalView) syncFromStats(st *ragel.StreamStats) {
 	cv.normLen = st.NormLen
 	cv.hasDecoded = st.HasDecoded
@@ -56,11 +52,6 @@ func toLowerASCII(b byte) byte {
 
 func isASCIIAlphaByte(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-}
-
-func isB64Char(b byte) bool {
-	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') ||
-		(b >= '0' && b <= '9') || b == '+' || b == '/' || b == '-' || b == '_' || b == '='
 }
 
 func hasHighByteSlice(b []byte) bool {

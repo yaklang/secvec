@@ -1,0 +1,1352 @@
+source	test	entry	capability	state	assertions	gap	basis
+active_markup_test.go	TestAttributeTrackAndRange	payload	markup	pending	-	No case-level markup assertion verified	index
+active_markup_test.go	TestPayloadAttributeEvidence	payload	markup	pending	-	No case-level markup assertion verified	index
+byte_spans_test.go	TestOperandSpanParity	payload	spans	partial	operator-span,quote-origin	Other operands and nonlocal segments remain unchecked	contract
+byte_spans_test.go	TestSegmentSpanKeepsLatePreBoundary	payload	token-spans	pending	-	No case-level token spans assertion verified	index
+byte_spans_test.go	TestSegmentSpanClassUnion	payload	token-spans	pending	-	No case-level token spans assertion verified	index
+byte_spans_test.go	TestHTTPSpanStopsBeforeDelimiter	http.query	boundaries	partial	query-span,separator	Other delimiter families remain unchecked	contract
+byte_spans_test.go	TestTokenSearchBoundaryParity	payload	dictionary	partial	wide-match,word-class,word-overlap	Old token search API not compared	prior-anchor
+calibration_test.go	TestHeldOutAttackTemperature	model	calibration	excluded	-	Requires learned state or inference outside parser tests	index
+calibration_test.go	TestBinaryEvaluationCountsWrongFamilyAsDetected	model	calibration	excluded	-	Requires learned state or inference outside parser tests	index
+calibration_test.go	TestNeymanPearsonBiasCalibrationAndCoresetDedup	model	calibration	excluded	-	Requires learned state or inference outside parser tests	index
+capacity_test.go	TestHighCapacityPrototypeRouting	model	capacity	excluded	-	Requires learned state or inference outside parser tests	index
+capacity_test.go	TestOperatorEvidenceCoordinates	model	capacity	excluded	-	Requires learned state or inference outside parser tests	index
+capacity_test.go	TestSphereMaskRoutingAndTies	model	capacity	excluded	-	Requires learned state or inference outside parser tests	index
+classical_projection_test.go	TestClassicalWordProof	payload	literal-projection	pending	-	No case-level literal projection assertion verified	index
+classical_projection_test.go	TestClassicalPrefixProof	payload	literal-projection	pending	-	No case-level literal projection assertion verified	index
+classical_scan_test.go	TestTextUnescapeWitness	payload	escape	partial	quote-origin	Non-quoted text escapes remain unchecked	contract
+classical_scan_test.go	TestSerializedDecodeQuartetBounds	payload	literal-projection	pending	-	No case-level literal projection assertion verified	index
+classical_scan_test.go	TestSerializedDataIsNotAnInstruction	payload	literal-projection	pending	-	No case-level literal projection assertion verified	index
+classical_scan_test.go	TestJOSEBindsTopLevelFields	payload	literal-projection	pending	-	No case-level literal projection assertion verified	index
+classical_scan_test.go	TestClassicalPlanParity	payload	literal-projection	pending	-	No case-level literal projection assertion verified	index
+classical_scan_test.go	TestClassicalFoldParity	payload	literal-projection	pending	-	No case-level literal projection assertion verified	index
+classical_scan_test.go	TestPrototypeKeyAlignment	payload	literal-projection	pending	-	No case-level literal projection assertion verified	index
+classical_scan_test.go	TestGhostCommandRequiresChangedEvidence	payload	literal-projection	pending	-	No case-level literal projection assertion verified	index
+classical_scan_test.go	TestClassicalLongKeyAllocations	payload	literal-projection	pending	-	No case-level literal projection assertion verified	index
+classical_scan_test.go	TestClassicalPrefixBoundaries	payload	literal-projection	pending	-	No case-level literal projection assertion verified	index
+classical_scan_test.go	TestClassicalExpressionOpenerParity	payload	literal-projection	pending	-	No case-level literal projection assertion verified	index
+classical_scan_test.go	TestPolymorphicKeyBoundary	payload	literal-projection	pending	-	No case-level literal projection assertion verified	index
+classical_scan_test.go	TestClassicalFieldQualifiedName	payload	literal-projection	pending	-	No case-level literal projection assertion verified	index
+classical_scan_test.go	TestEmbeddedSerializationTextBoundaries	payload	records	partial	business,neighbor,neighbor-reuse	Benign patch only, no serialized record matrix	local-patch
+classical_scan_test.go	TestMixedProtocolValueRetainsItsFormat	payload	literal-projection	pending	-	No case-level literal projection assertion verified	index
+cmd/secvec-content-audit/main_test.go	TestSparseNormalizedExport	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-content-audit/main_test.go	TestExport	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-content-audit/main_test.go	TestRejectPartialStream	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-edge-bench/main_test.go	TestOccurrenceAndTimeWindows	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-edge-bench/main_test.go	TestCurve	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-edge-bench/main_test.go	TestMetadataJoin	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-edge-bench/main_test.go	TestEdgeTiming	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-gen/reviewed_test.go	TestReviewedSplits	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-gen/reviewed_test.go	TestReviewedInputCannotShareVectorWithWildHoldout	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-gen/reviewed_test.go	TestExtraCorpusHonorsSplitsAndReadErrors	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-gen/reviewed_test.go	TestSourceCaps	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-gen/reviewed_test.go	TestCrawlerIdentityPublisherHoldout	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-gen/reviewed_test.go	TestFlowCorpusRouteGroupIsolation	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-gen/reviewed_test.go	TestEchoChamberZeroPrimBypassAndWireIsolation	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-gen/reviewed_test.go	TestBuiltinSeedCalibrationCoverage	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-bench/main_test.go	TestShadowAccounting	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-bench/main_test.go	TestReportUnits	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-bench/main_test.go	TestReportFraming	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-bench/main_test.go	TestReportRecordReserve	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-bench/main_test.go	TestCPUProfileIsSeparateFromTiming	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-bench/main_test.go	TestAgentCacheCountsPerRun	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-bench/main_test.go	TestHeaderCacheCountsPerRun	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-bench/main_test.go	TestContentCostsAndReviewReasons	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-bench/main_test.go	TestReadAndMeasure	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-bench/main_test.go	TestWorkerReportAndRows	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-multi/main_test.go	TestExtractHTTPMulti	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-param/main_test.go	TestExtractOneExplicitField	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-param/main_test.go	TestExtractIsolation	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-review/main_test.go	TestExtractReviewGroups	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-soak/main_test.go	TestLimits	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-soak/main_test.go	TestReloadAndObservation	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-soak/main_test.go	TestPublishOnSuccess	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-soak/main_test.go	TestRecordBudget	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-http-value/main_test.go	TestExtractWireOrder	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-morpheme-eval/main_test.go	TestFullReplayPreservesBytesAndGroups	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-morpheme-eval/main_test.go	TestGeneralizationReportsOnlyMeasuredBaselines	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-morpheme-triage/main_test.go	TestFourStepTriageBranches	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-morpheme-triage/main_test.go	TestHTTPMultiFieldTransportIsolationInTriage	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-morpheme-triage/main_test.go	TestTriageNeverCombinesProtocolTextWithFieldOffsets	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-morpheme-triage/main_test.go	TestTriageDoesNotScoreOverflowAsClean	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-morpheme-triage/main_test.go	TestIncompleteContrastDoesNotRecommendTraining	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-payload-bench/main_test.go	TestLengthAndNearestRank	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-payload-bench/main_test.go	TestBinaryInputAndAccounting	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-payload-bench/main_test.go	TestNoTruncation	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-payload-bench/main_test.go	TestRankedBench	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-payload-context/main_test.go	TestContextExportDoesNotUseLabels	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-payload-context/main_test.go	TestSeedMembership	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-payload-context/main_test.go	TestFamilyMembership	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-plan-gen/main_test.go	TestAssets	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-plan-gen/main_test.go	TestTeacher	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/inner_test.go	TestReplayCookiePercent	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/inner_test.go	TestReplayInnerEvidence	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/main_test.go	TestShadowAudit	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/main_test.go	TestSyntaxRequestScopes	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/main_test.go	TestReplayOutputAndPrivacy	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/main_test.go	TestReplayStructureIntervals	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/main_test.go	TestReplayHTMLAttributeEvidence	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/main_test.go	TestReplayResourceEvidence	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/main_test.go	TestReplayXMLAttributeEvidence	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/main_test.go	TestReplayStructureEvidence	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/main_test.go	TestReplaySourceMap	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/main_test.go	TestReplayBodyReserve	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/main_test.go	TestReplayErrorsAndPayload	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/main_test.go	TestReplaySelectionProbe	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/main_test.go	TestMissingRequestKeepsRow	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/main_test.go	TestReplayFraming	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/main_test.go	TestProtocolSignalIsIndependentOfCoverage	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/rank_test.go	TestFieldRankReplay	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/rank_test.go	TestJointRankReplay	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/rank_test.go	TestHTTPSemanticReplayOptions	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/rank_test.go	TestViewRankReplay	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/rank_test.go	TestPayloadRankReplay	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-replay/result_test.go	TestResultReplay	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/http_test.go	TestBusinessReplay	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/http_test.go	TestBusinessAliasInput	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/http_test.go	TestBusinessRelations	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/http_test.go	TestJointLimitsCheckedBeforeInput	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/http_test.go	TestHTTPFraming	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/http_test.go	TestHTTPEnvelope	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/http_test.go	TestHTTPRecordReserve	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/http_test.go	TestLocalVectorFloor	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/main_test.go	TestParse	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/main_test.go	TestInputIntegrity	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/main_test.go	TestInterpretationFlags	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/main_test.go	TestReserveFlags	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/main_test.go	TestPeakQueue	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/main_test.go	TestCoverageGroups	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/main_test.go	TestSaturationAndArrivals	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/main_test.go	TestReportAccounting	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/main_test.go	TestMediaGroups	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-scale-bench/main_test.go	TestEndToEnd	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/interpretations_test.go	TestInterpretationExport	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/interpretations_test.go	TestGramExport	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/main_test.go	TestExportSequenceSuffix	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/main_test.go	TestExportJoins	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/main_test.go	TestExportInnerSuffix	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/main_test.go	TestExportErrors	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/markup_test.go	TestMarkupPayloadSuffix	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/markup_test.go	TestMarkupHTTPSuffix	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/resource_test.go	TestResourceSuffixes	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/script_test.go	TestScriptSuffixes	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/semantic_http_test.go	TestSemanticExportContract	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/set_test.go	TestSetSchemaAndLabels	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/set_test.go	TestSetSelectionAndDuplicates	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/set_test.go	TestRejectInvalidSets	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/set_test.go	TestFieldProfileSuffix	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/set_test.go	TestFootprintSuffix	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-structure/sql_roles_test.go	TestSQLRoleSuffixes	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-syntax/main_test.go	TestSyntaxCommandParity	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-syntax/main_test.go	TestSyntaxRejectedFrames	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-syntax/main_test.go	TestHTMLProjectionCoordinates	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-syntax/main_test.go	TestSQLProjectionCoordinates	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-syntax/main_test.go	TestSQLProjectionRequiresSingleSource	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-syntax/main_test.go	TestSyntaxEventLimit	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-triage/main_test.go	TestCLIFlexJSONLLoaderAndRenderers	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+cmd/secvec-triage/main_test.go	TestCapturedWireOverridesDisplayText	cli	tooling	excluded	-	Command-line drivers and benchmark programs are excluded	index
+content_normalized_test.go	TestNormalizedContentViews	payload	content-profile	pending	-	No case-level content profile assertion verified	index
+content_normalized_test.go	TestNormalizedContentModelIntegrity	payload	content-profile	pending	-	No case-level content profile assertion verified	index
+content_profile_test.go	TestContentRevisions	payload	content-profile	pending	-	No case-level content profile assertion verified	index
+content_profile_test.go	TestContentModelIntegrity	payload	content-profile	pending	-	No case-level content profile assertion verified	index
+content_profile_test.go	TestPayloadContentCoverage	payload	content-profile	pending	-	No case-level content profile assertion verified	index
+content_vector_test.go	TestContentDescribesRawRegion	payload	content-profile	pending	-	No case-level content profile assertion verified	index
+content_vector_test.go	TestContentCompactParity	payload	content-profile	pending	-	No case-level content profile assertion verified	index
+decoded_field_test.go	TestDecodedGenreMatchesPrefix	payload	decode	pending	-	No case-level decode assertion verified	index
+decoded_field_test.go	TestPercentLayerGhostParity	payload	decode	partial	view-mask,view-cost	One declared layer only, no feature score oracle	contract
+decoded_field_test.go	TestMorphologyProductsAtEOF	payload	terminal	related	word-eof	No final morphology product projection	contract
+decoded_field_test.go	TestDecodedDashHeaderBounds	payload	decode	pending	-	No case-level decode assertion verified	index
+deep_finetune_test.go	TestCrossCWEConfusionCoresetAndTenantCalibration	model	tuning	excluded	-	Requires learned state or inference outside parser tests	index
+deep_finetune_test.go	TestExpandTransportViewsAndHygiene	model	tuning	excluded	-	Requires learned state or inference outside parser tests	index
+deep_finetune_test.go	TestMineShadowDisagreementsFNAndHardNegClusters	model	tuning	excluded	-	Requires learned state or inference outside parser tests	index
+deep_finetune_test.go	TestAnchorTeacherPriorPreservingDistillation	model	tuning	excluded	-	Requires learned state or inference outside parser tests	index
+deep_finetune_test.go	TestParserDifferentialAndModernFrameworkDSLPrimitives	model	tuning	excluded	-	Requires learned state or inference outside parser tests	index
+detection_result_test.go	TestDetectionPolicy	decision	result	excluded	-	Requires learned state or inference outside parser tests	index
+detection_result_test.go	TestDetectPayloadResult	decision	result	excluded	-	Requires learned state or inference outside parser tests	index
+document_screen_test.go	TestScreenDocument	payload	documents	pending	-	No case-level documents assertion verified	index
+document_screen_test.go	TestScreenDocumentPendingWhitespace	payload	documents	pending	-	No case-level documents assertion verified	index
+document_screen_test.go	TestDocumentGatesOnScanTracks	payload	documents	pending	-	No case-level documents assertion verified	index
+document_screen_test.go	TestEscapedLogGate	payload	documents	pending	-	No case-level documents assertion verified	index
+document_screen_test.go	TestStructuredLogLineWindows	payload	documents	pending	-	No case-level documents assertion verified	index
+document_screen_test.go	TestDocumentSpaceOverflowAlignment	payload	documents	pending	-	No case-level documents assertion verified	index
+embed_ragel_verification_test.go	TestGenreSlotGuards	vector	projection	pending	-	No case-level projection assertion verified	index
+embed_ragel_verification_test.go	TestEmbedRagelEngineInvariants	vector	projection	partial	batch,dimensions,no-context	No internal engine invariant comparison	contract
+embed_ragel_verification_test.go	TestEmbedRagelC99VsPureGoBitExactParity	vector	backend	partial	batch-bits,json-bits	Cross-build readout digests compared externally for synthetic data only	contract
+embed_ragel_verification_test.go	TestEmbedRagelSemanticContracts	vector	projection	partial	nesting,histogram	No full semantic coordinate matrix	contract
+embed_ragel_verification_test.go	TestEmbedRagelWorkspaceIsolationAndConcurrency	vector	workspace	related	lane-reset,ws-reuse	Serial isolation only, concurrency is separate	contract
+embed_ragel_verification_test.go	TestEmbedRagelMatryoshkaPrefixIdentity	vector	prefix	partial	batch,prefix,batch-bits	Private engine prefix implementation unavailable	contract
+embed_ragel_verification_test.go	TestEmbedRagelBatchBitExactParityAndHTTPParams	vector	batch	partial	batch,lane-parity,field-prefix,batch-bits,json-bits	Unobserved parameter modes and execution paths	prior-anchor
+embed_ragel_verification_test.go	TestPrefixProjectionReusesSplitAndKeepsPurity	vector	prefix	related	lane-reset,view-cost	Does not prove reuse inside the projection stage	contract
+embed_ragel_zeroalloc_test.go	TestEmbedRagelZeroAllocHotPaths	vector	allocations	related	noalloc	Stream contract only, no embedding allocation trace	contract
+examples/04_wild_github_audit/decisions_test.go	TestAuditDecisions	example	audit	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+examples/04_wild_github_audit/decisions_test.go	TestNeedleUsesLocalizedAlertAndHalfOpenBytes	example	audit	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+family_candidates_test.go	TestFamilyCandidatesKeepModelScale	model	inference	excluded	-	Requires learned state or inference outside parser tests	index
+family_candidates_test.go	TestFamilyCandidatesPayload	model	inference	excluded	-	Requires learned state or inference outside parser tests	index
+family_candidates_test.go	TestFamilySignalsBoundAndReplace	model	inference	excluded	-	Requires learned state or inference outside parser tests	index
+family_candidates_test.go	TestPayloadFamilyRankingBeforeRecovery	model	inference	excluded	-	Requires learned state or inference outside parser tests	index
+family_candidates_test.go	TestFamilyCandidatesFusedRanking	model	inference	excluded	-	Requires learned state or inference outside parser tests	index
+forest_interleave_test.go	TestForestInterleave	model	inference	excluded	-	Requires learned state or inference outside parser tests	index
+ga_hardening_test.go	TestVerifiedAllowlistVetoAndAntiSmuggling	decision	hardening	pending	-	No case-level hardening assertion verified	index
+ga_hardening_test.go	TestStratifiedSiteCalibrationWeights	decision	hardening	excluded	-	Calibration samples excluded	index
+ga_hardening_test.go	TestHTTPDeepWaterDeobfuscation	decision	hardening	pending	-	No case-level hardening assertion verified	index
+ga_hardening_test.go	TestDecodeModelCorruptedInputsRejected	decision	hardening	excluded	-	Model deserialization excluded	index
+ga_hardening_test.go	TestDecodeModelPrototypeRange	decision	hardening	excluded	-	Learned prototypes excluded	index
+ghostbits_deser_test.go	TestGhostBitsNarrowingCastAttackPayloadAndHTTP	payload	typed-records	pending	-	No case-level typed records assertion verified	index
+ghostbits_deser_test.go	TestMultiFormatDeserializationPharSSRFAndEscapedExpressions	payload	typed-records	pending	-	No case-level typed records assertion verified	index
+ghostbits_deser_test.go	TestTwoTierSerializationGhostBitsVariantsAndClassicalGaps	payload	typed-records	pending	-	No case-level typed records assertion verified	index
+graft_test.go	TestGraftRetainsVectorPredictions	model	upgrades	excluded	-	Requires learned state or inference outside parser tests	index
+graft_test.go	TestLexicalFusedGradient	model	upgrades	excluded	-	Requires learned state or inference outside parser tests	index
+graft_test.go	TestVerdictTailBounds	model	upgrades	excluded	-	Requires learned state or inference outside parser tests	index
+http_argument_binding_test.go	TestWebArgumentBinding	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_binding_test.go	TestWebArgumentLegacy	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_command_test.go	TestArgumentOperationBoundary	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_command_test.go	TestArgumentLaunchBoundary	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_command_test.go	TestArgumentOperationInField	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_markup_test.go	TestElementKeyBinding	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_markup_test.go	TestExternalStyleOwner	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_markup_test.go	TestEmbeddedAccessBinding	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_markup_test.go	TestWrappedMarkupRoles	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_markup_test.go	TestWrappedMarkupIdentity	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_markup_test.go	TestSinglePluginOwner	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_markup_test.go	TestLegacyMediaOwner	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_markup_test.go	TestTransparentFrameFieldEvidence	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_markup_test.go	TestVerifiedComponentTextScopes	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_scalar_test.go	TestEncodedScalarFieldBoundary	http.field	boundaries	partial	parameter,separator,query-delim,choice,carrier-fold	No old scalar admission policy comparison	prior-anchor
+http_argument_scalar_test.go	TestCompleteLaunchInFields	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_scalar_test.go	TestNativeBindingFieldScope	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_scalar_test.go	TestBrowserScalarAcrossCarriers	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_scalar_test.go	TestScalarProofStorage	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_scalar_test.go	TestIsolatedBrowserPair	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_scalar_test.go	TestSQLWholeTransport	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_scalar_test.go	TestPaddedFieldTransport	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_scalar_test.go	TestFoldedActionAcrossCarriers	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_scalar_test.go	TestBrowserRuntimeAcrossCarriers	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_sql_test.go	TestConstructedOperandBinding	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_sql_test.go	TestConstructedOperandSource	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_sql_test.go	TestArgumentSQLRoleBoundaries	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_sql_test.go	TestSQLWordContinuity	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_sql_test.go	TestUnrelatedSQLArguments	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_test.go	TestArgumentAdmission	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_test.go	TestArgumentPrefixDispatch	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_test.go	TestLongPathProofBudget	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_test.go	TestArgumentTrackIsolation	http.field	isolation	related	field-loc,carry	No old predicate or rank oracle	contract
+http_argument_test.go	TestCookieArgumentViews	http.cookie	decode	partial	cookie-plus,cookie-value,plus-reset,cookie-lines	No policy or quoted-argument matrix	prior-anchor
+http_argument_test.go	TestArgumentOperandOrder	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_test.go	TestArgumentSQLBindings	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_test.go	TestFragmentRelations	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_xml_test.go	TestProjectionOperands	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_xml_test.go	TestProjectionCoordinates	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_argument_xml_test.go	TestConstructedOperandLocation	http.field	argument-binding	pending	-	No case-level argument binding assertion verified	index
+http_audit_training_test.go	TestHTTPAuditServingParity	model	training	excluded	-	Requires learned state or inference outside parser tests	index
+http_behavior_test.go	TestScreenFieldBehavior	http	behavior	pending	-	No case-level behavior assertion verified	index
+http_behavior_test.go	TestScreenComputedOutput	http	behavior	pending	-	No case-level behavior assertion verified	index
+http_behavior_test.go	TestScreenBehaviorIsolation	http	behavior	pending	-	No case-level behavior assertion verified	index
+http_behavior_test.go	TestScreenBehaviorSurvivesEviction	http	behavior	pending	-	No case-level behavior assertion verified	index
+http_behavior_test.go	TestSupplementaryHTTPProofPrecedence	http	behavior	pending	-	No case-level behavior assertion verified	index
+http_bulk_test.go	TestHTTPBulkPlanLimits	http	batch	pending	-	No case-level batch assertion verified	index
+http_bulk_test.go	TestHTTPBulkAdmission	http	batch	pending	-	No case-level batch assertion verified	index
+http_bulk_test.go	TestHTTPBulkConcurrentWorkers	http	batch	pending	-	Parallel admission needs a worker-level contract	index
+http_business_content_test.go	TestBusinessContentCarriers	http	business-context	pending	-	No case-level business context assertion verified	index
+http_business_content_test.go	TestBusinessContentSupport	http	business-context	pending	-	No case-level business context assertion verified	index
+http_business_content_test.go	TestBusinessContentDialog	http	business-context	pending	-	No case-level business context assertion verified	index
+http_business_content_test.go	TestBusinessContentRequiresSpeakerSupport	http	business-context	pending	-	No case-level business context assertion verified	index
+http_business_domain_test.go	TestBusinessDomainLatticeDynamicRouteAndContextEngine	http	business-context	pending	-	No case-level business context assertion verified	index
+http_business_domain_test.go	TestRequestResponseClosedLoopExchangeAnalysis	http	exchange	partial	direction,reply-code,response	No business-context inference	prior-anchor
+http_business_model_test.go	TestBusinessCompound	model	business	excluded	-	Requires learned state or inference outside parser tests	index
+http_business_model_test.go	TestBusinessStorage	model	business	excluded	-	Requires learned state or inference outside parser tests	index
+http_business_model_test.go	TestBusinessVocabularyBinding	model	business	excluded	-	Requires learned state or inference outside parser tests	index
+http_business_model_test.go	TestBusinessIncidentalDocument	model	business	excluded	-	Requires learned state or inference outside parser tests	index
+http_business_model_test.go	TestBusinessLegacyProjection	model	business	excluded	-	Requires learned state or inference outside parser tests	index
+http_business_model_test.go	TestBusinessGroupBalance	model	business	excluded	-	Requires learned state or inference outside parser tests	index
+http_business_model_test.go	TestBusinessAbstention	model	business	excluded	-	Requires learned state or inference outside parser tests	index
+http_business_model_test.go	TestBusinessValueSupport	model	business	excluded	-	Requires learned state or inference outside parser tests	index
+http_business_model_test.go	TestBusinessSupportPerPairedKind	model	business	excluded	-	Requires learned state or inference outside parser tests	index
+http_business_model_test.go	TestBusinessTypedCenters	model	business	excluded	-	Requires learned state or inference outside parser tests	index
+http_business_model_test.go	TestBusinessProduct	model	business	excluded	-	Requires learned state or inference outside parser tests	index
+http_business_model_test.go	TestBusinessConcurrentModel	model	business	excluded	-	Requires learned state or inference outside parser tests	index
+http_business_test.go	TestBusinessWorker	http	business-context	pending	-	No case-level business context assertion verified	index
+http_business_test.go	TestBusinessRelations	http	business-context	pending	-	No case-level business context assertion verified	index
+http_business_test.go	TestBusinessJSONFrames	http.json	framing	related	json-role,json-repair	Structural controls only, business classification unverified	contract
+http_business_test.go	TestBusinessCollection	http	business-context	pending	-	No case-level business context assertion verified	index
+http_business_test.go	TestBusinessGaps	http	business-context	pending	-	No case-level business context assertion verified	index
+http_business_test.go	TestBusinessOperation	http	business-context	pending	-	No case-level business context assertion verified	index
+http_business_test.go	TestBusinessDuplicateAliases	http	business-context	pending	-	No case-level business context assertion verified	index
+http_business_test.go	TestBusinessAliases	http	business-context	pending	-	No case-level business context assertion verified	index
+http_callback_test.go	TestCallbackDomainBoundary	http.field	callback	pending	-	No case-level callback assertion verified	index
+http_callback_test.go	TestPayloadIdentifierAndHostBoundaries	http.field	callback	pending	-	No case-level callback assertion verified	index
+http_candidates_test.go	TestFamilyCandidatesHTTPIsolation	http	ranking	pending	-	No case-level ranking assertion verified	index
+http_catalog_test.go	TestCatalogScreen	http	ranking	pending	-	No case-level ranking assertion verified	index
+http_catalog_test.go	TestCatalogGrammar	http	ranking	pending	-	No case-level ranking assertion verified	index
+http_charset_test.go	TestBorrowDeclaredMIMECharset	http.body	charset	pending	-	Header media parameter and borrowing checks not mapped	index
+http_charset_test.go	TestDeclaredTextCharset	http.body	charset	pending	-	No independently verified charset interpretation oracle	index
+http_charset_test.go	TestScreenDeclaredTextCharset	http.body	charset	pending	-	No screen-level charset oracle	index
+http_charset_test.go	TestUTF7BodyPrefix	http.body	charset	pending	-	Charset-specific decoder outside tested views	index
+http_computation_test.go	TestScreenComputation	http.body	content	pending	-	No case-level content assertion verified	index
+http_computation_test.go	TestComputationLocalVote	http.body	content	pending	-	No case-level content assertion verified	index
+http_computation_test.go	TestReportKeyIsolation	http.body	content	pending	-	No case-level content assertion verified	index
+http_content_test.go	TestRegionContentMatchesRetainedFields	http.body	content	pending	-	No case-level content assertion verified	index
+http_content_test.go	TestRetainedContentViews	http.body	content	pending	-	No case-level content assertion verified	index
+http_context_regression_test.go	TestDestinationAuthorityIsNotAProxyIdentity	http	context	pending	-	No case-level context assertion verified	index
+http_context_regression_test.go	TestTokenEvidenceAndWireTrustAreIndependent	http	context	pending	-	No case-level context assertion verified	index
+http_context_regression_test.go	TestRPCResourceAndAliasScope	http	context	pending	-	No case-level context assertion verified	index
+http_context_regression_test.go	TestSentinelDoesNotCertifyFullInspection	http	selection	partial	omission	No original sentinel-path fixture	prior-anchor
+http_context_regression_test.go	TestVerifiedReadRequiresSelectionCoverage	http	selection	partial	selection,omission	No detector rerun under current scope	prior-anchor
+http_context_regression_test.go	TestMultipartDispositionDependsOnContainer	http.multipart	part-scope	partial	multipart,part-reset	Remaining disposition and media variants	prior-anchor
+http_context_regression_test.go	TestClassicalReconProbeBidirectionalSuppression	http	context	pending	-	No case-level context assertion verified	index
+http_context_regression_test.go	TestClassicalMathAlphanumericNormalization	http	context	pending	-	No case-level context assertion verified	index
+http_context_regression_test.go	TestSerializedAndProtocolContextRegressions	http	context	pending	-	No case-level context assertion verified	index
+http_context_regression_test.go	TestClassicalDocCodeScopeBinding	http	context	pending	-	No case-level context assertion verified	index
+http_context_regression_test.go	TestHTTPBusinessSyntaxAndMultiFieldCompetition	http	context	pending	-	No case-level context assertion verified	index
+http_context_regression_test.go	TestRC035TemplateMultipartAndPayloadRegressions	http	context	pending	-	No case-level context assertion verified	index
+http_context_regression_test.go	TestSentinelBlockActiveStarts	http	context	pending	-	No case-level context assertion verified	index
+http_context_regression_test.go	TestSentinelDecodeOrderAcrossBlocks	http	context	pending	-	No case-level context assertion verified	index
+http_context_regression_test.go	TestSentinelWindowAlphabet	http	context	pending	-	No case-level context assertion verified	index
+http_decode_scratch_test.go	TestHTTPBorrowedDecodeSpace	http.field	decoder-workspace	pending	-	No borrowed buffer lifetime instrumentation	index
+http_decode_scratch_test.go	TestHTTPRegionSpillReuse	http.field	decoder-workspace	pending	-	No spill counter or capacity oracle	index
+http_decode_scratch_test.go	TestBorrowedNameSpillGrowth	http.field	decoder-workspace	pending	-	No name store allocation or growth oracle	index
+http_deferred_test.go	TestPendingScalarSpectrum	http.field	deferred-projection	pending	-	No case-level deferred projection assertion verified	index
+http_deferred_test.go	TestScalarPrefixAcrossQueuedFields	http.field	deferred-projection	related	scalar-bits,sequence	No evidence of private queue use	contract
+http_deferred_test.go	TestDeferredIdentifierSpectrum	http.field	deferred-projection	pending	-	No case-level deferred projection assertion verified	index
+http_deferred_test.go	TestDeferredRegionRanker	http.field	deferred-projection	pending	-	No case-level deferred projection assertion verified	index
+http_deferred_test.go	TestShortDecimalCompleteDomain	http.field	deferred-projection	pending	-	No case-level deferred projection assertion verified	index
+http_deferred_test.go	TestScannedWordProjection	http.field	deferred-projection	pending	-	No case-level deferred projection assertion verified	index
+http_deferred_test.go	TestScannedTextProjection	http.field	deferred-projection	pending	-	No case-level deferred projection assertion verified	index
+http_deferred_test.go	TestRegionEndEvidence	http.field	deferred-projection	pending	-	No case-level deferred projection assertion verified	index
+http_deferred_test.go	TestMorphologyFieldKeyScope	http.field	deferred-projection	pending	-	No case-level deferred projection assertion verified	index
+http_deferred_test.go	TestFieldPercentEvidence	http.field	source	related	query-delim,chunk-decode,operator-span	Evidence ranking not asserted	contract
+http_deferred_test.go	TestHTTPFieldRankReuse	http.field	deferred-projection	pending	-	No case-level deferred projection assertion verified	index
+http_demand_test.go	TestHTTPSelectedPeaks	http.field	demand	pending	-	No case-level demand assertion verified	index
+http_demand_test.go	TestHTTPDecisionStart	http.field	demand	pending	-	No case-level demand assertion verified	index
+http_demand_test.go	TestHTTPFieldSteps	http.field	work	partial	framed-cost	Counts cover declared text, not external consumers	contract
+http_demand_test.go	TestHTTPExitIntervals	http.field	demand	pending	-	No case-level demand assertion verified	index
+http_demand_test.go	TestHTTPProjectionReadiness	http.field	demand	pending	-	No case-level demand assertion verified	index
+http_destination_test.go	TestDestinationSameEndpoint	http.field	destinations	pending	-	No case-level destinations assertion verified	index
+http_destination_test.go	TestNavigationObservationAndResourceBoundaries	http.field	destinations	pending	-	No case-level destinations assertion verified	index
+http_destination_test.go	TestWirePathNormalizationAndStructuredRPCBoundaries	http.field	destinations	pending	-	No case-level destinations assertion verified	index
+http_directive_test.go	TestHTTPScopedDirective	http.field	destinations	pending	-	No case-level destinations assertion verified	index
+http_directive_test.go	TestHTTPDirectiveScopeAndMentions	http.field	destinations	pending	-	No case-level destinations assertion verified	index
+http_edge_bench_test.go	TestEdgeDistribution	cli	bench	excluded	-	Command-line drivers and benchmark programs are excluded	index
+http_edge_release_test.go	TestEdgeContentRevision	http	capacity	pending	-	No case-level capacity assertion verified	index
+http_edge_release_test.go	TestEdgeCheckpoint	http	capacity	pending	-	No case-level capacity assertion verified	index
+http_edge_release_test.go	TestEdgeImageBoundsAndExpiry	http	capacity	pending	-	No case-level capacity assertion verified	index
+http_edge_release_test.go	TestEdgeAtomicReleases	http	capacity	pending	-	No case-level capacity assertion verified	index
+http_edge_test.go	TestEdgeRouteIsolatesRecordBudget	http	capacity	pending	-	No case-level capacity assertion verified	index
+http_edge_test.go	TestEdgeKnownRecordDoesNotNeedFeedback	http	capacity	pending	-	No case-level capacity assertion verified	index
+http_edge_test.go	TestEdgeLearningBoundaries	http	capacity	pending	-	No case-level capacity assertion verified	index
+http_edge_test.go	TestEdgeValidationAndRevocation	http	capacity	pending	-	No case-level capacity assertion verified	index
+http_edge_test.go	TestEdgeServingKeepsDetector	http	capacity	pending	-	No case-level capacity assertion verified	index
+http_edge_test.go	TestEdgeSampleDoesNotChangeK	http	capacity	pending	-	No case-level capacity assertion verified	index
+http_entity_record_test.go	TestEntityRecordScreen	http.field	event-binding	pending	-	No case-level event binding assertion verified	index
+http_event_binding_test.go	TestScreenRepeatedEventBinding	http.field	event-binding	pending	-	No case-level event binding assertion verified	index
+http_event_labels_test.go	TestScreenEventLabels	http.field	event-binding	pending	-	No case-level event binding assertion verified	index
+http_event_labels_test.go	TestEventLabelCapture	http.field	event-binding	pending	-	No case-level event binding assertion verified	index
+http_event_labels_test.go	TestEventLabelIsolation	http.field	event-binding	pending	-	No case-level event binding assertion verified	index
+http_event_labels_test.go	TestEncodedObjectBoundary	http.field	event-binding	pending	-	No case-level event binding assertion verified	index
+http_event_labels_test.go	TestEncodedObjectSpanEdges	http.field	event-binding	pending	-	No case-level event binding assertion verified	index
+http_event_reference_test.go	TestEventReferenceBinding	http.field	event-binding	pending	-	No case-level event binding assertion verified	index
+http_event_reference_test.go	TestEventReferenceIsolation	http.field	event-binding	pending	-	No case-level event binding assertion verified	index
+http_fast_ascii_test.go	TestFastHTTPASCIIZeroULPParity	http.field	projection	partial	scalar-bits,field-prefix,business,neighbor,neighbor-reuse	Fast-path admission not instrumented	local-patch
+http_fast_ascii_test.go	TestDelayedHTTPScalarProjectionParity	http.field	projection	partial	scalar-bits,sequence,business,neighbor,neighbor-reuse	Deferred scheduling not observable	local-patch
+http_field_proof_test.go	TestFilteredReadTokens	http.field	scalar-proof	pending	-	No case-level scalar proof assertion verified	index
+http_field_proof_test.go	TestHTTPFieldProofIsolation	http.field	isolation	related	field-loc,header-isolation	No internal proof identity	contract
+http_field_proof_test.go	TestNumericSQLFieldViews	http.field	scalar-proof	pending	-	No case-level scalar proof assertion verified	index
+http_field_rank_test.go	TestFieldRankFormat	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_field_rank_test.go	TestFieldRankSameFieldMedian	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_field_rank_test.go	TestFieldRankAlternateSupport	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_field_rank_test.go	TestFieldRankProjection	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_field_rank_test.go	TestFieldRankReuse	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_field_rank_test.go	TestFieldRankConcurrency	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_filter_test.go	TestHTTPFilterDecisions	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_filter_test.go	TestHTTPFilterLocalEvidence	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_filter_test.go	TestHTTPFilterWorkers	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_flow_test.go	TestHeaderNameTokenFold	http.header	names	partial	header-token,media-branch	Only media-type and length tokens	contract
+http_framing_test.go	TestAbsoluteHTTPQueryBoundary	http.target	boundaries	partial	target,query-span	Ambiguous target policy is separate	contract
+http_framing_test.go	TestHTTPAmbiguousTarget	http.target	boundaries	pending	-	Need explicit malformed target resolution rules	index
+http_header_transition_test.go	TestHTTPHeaderBoundaryInOneField	http.header	boundaries	partial	header-token,media-branch,media-reset	Header values as text only, no policy trace	contract
+http_html_example_test.go	TestClosedPageArgumentBoundaries	http.body	markup	pending	-	No case-level markup assertion verified	index
+http_html_example_test.go	TestPageEscapesStayInOneJSONString	http.body	markup	pending	-	No case-level markup assertion verified	index
+http_html_example_test.go	TestClosedPageAttachmentScope	http.body	markup	pending	-	No case-level markup assertion verified	index
+http_inspect_test.go	TestHTTPInspectDecoder	http	decoding	pending	-	No case-level decoding assertion verified	index
+http_inspect_test.go	TestHTTPInspectProxy	http	decoding	pending	-	No case-level decoding assertion verified	index
+http_inspect_test.go	TestHTTPProfileBoundaries	http	decoding	pending	-	No case-level decoding assertion verified	index
+http_inspect_test.go	TestHTTPProfileBeyondTopK	http	decoding	pending	-	No case-level decoding assertion verified	index
+http_joint_rank_test.go	TestHTTPJointFormat	http	ranking	pending	-	No case-level ranking assertion verified	index
+http_joint_rank_test.go	TestHTTPJointProjection	http	ranking	pending	-	No case-level ranking assertion verified	index
+http_joint_rank_test.go	TestHTTPJointPolicy	http	ranking	pending	-	No case-level ranking assertion verified	index
+http_joint_rank_test.go	TestHTTPJointObservation	http	ranking	pending	-	No case-level ranking assertion verified	index
+http_json_envelope_test.go	TestBase64JSONContract	http.json	structure	pending	-	Additional transform outside the JSON view tests	index
+http_json_envelope_test.go	TestBase64JSONCoordinates	http.json	structure	pending	-	No mapped coordinates across that envelope	index
+http_json_history_test.go	TestHistoryOperations	http.json	structure	pending	-	No case-level structure assertion verified	index
+http_json_history_test.go	TestHistoryHighRequest	http.json	structure	pending	-	No case-level structure assertion verified	index
+http_json_history_test.go	TestHistoryOperationIsolation	http.json	structure	pending	-	No case-level structure assertion verified	index
+http_json_history_test.go	TestRecordedPathPreservesArguments	http.json	structure	pending	-	No case-level structure assertion verified	index
+http_json_history_test.go	TestPassiveLinksKeepTheirFieldRole	http.field	roles	partial	business,neighbor,neighbor-reuse,caption-span,caption-key	Only benign link controls	local-patch
+http_json_literal_test.go	TestJSONLiteralContracts	http.json	scalar	partial	json-role,json-expression	Non-numeric literal semantics remain	contract
+http_json_literal_test.go	TestJSONLiteralOffsets	http.json	source	partial	json-escape,json-owner	Raw literal contexts beyond tested members	prior-anchor
+http_json_test.go	TestJSONASCIIWordBoundary	http.json	dictionary	partial	json-word,json-joined	Folded and script-specific alphabets remain	contract
+http_json_test.go	TestJSONBoundaryPlanPreservesGrammar	http.json	structure	partial	json-expression,json-role	JSON screen projection not exercised	contract
+http_json_test.go	TestScreenJSONGrammar	http.json	structure	related	json-repair,json-path	No separate screening API	contract
+http_json_test.go	TestScreenJSONMixedRecords	http.json	records	related	json-path	Single-record semantics outside reference cases	contract
+http_json_test.go	TestScreenImplicitCharset	http.json	structure	pending	-	No case-level structure assertion verified	index
+http_json_test.go	TestScreenJSONStackBound	http.json	budgets	partial	json-depth,json-after	Container depth only, no detector screen limit comparison	contract
+http_json_test.go	TestJSONLetterProjection	http.json	projection	related	json-word,unicode-mask	No full JSON letter vector or screen result	contract
+http_labels_test.go	TestNativeFieldMappingLimit	http.field	labels	pending	-	No case-level labels assertion verified	index
+http_labels_test.go	TestEncodedLabels	http.field	labels	pending	-	No case-level labels assertion verified	index
+http_labels_test.go	TestEncodedLabelGrammar	http.field	labels	pending	-	No case-level labels assertion verified	index
+http_lane_reuse_test.go	TestSharedLaneIdentity	http.field	occurrence	partial	field-loc,sequence	Shared lane identity not exposed	contract
+http_lane_reuse_test.go	TestSharedLaneRetainsEveryOccurrence	http.field	occurrence	partial	sequence,occurrence	No assertion on cache admission	prior-anchor
+http_lane_reuse_test.go	TestHTTPRecurringValues	http.field	occurrence	partial	sequence,ws-reuse	No hit count or eviction boundary	contract
+http_lane_reuse_test.go	TestHTTPFieldGrammarWithRepeatedValues	http.field	structure	partial	sequence,http-depth,in-place-explain	Other grammar families unverified	prior-anchor
+http_lane_reuse_test.go	TestHTTPInterleavedEqualValues	http.field	occurrence	partial	sequence,field-prefix	Does not observe internal lane sharing	prior-anchor
+http_lane_reuse_test.go	TestHTTPRunAtCommitBoundary	http.field	batch	partial	sequence,ws-reuse	Commit widths are probes, no internal counters	contract
+http_lane_reuse_test.go	TestCookieLaneIdentity	http.cookie	occurrence	partial	cookie-key,cookie-saturation,sequence	Internal lane IDs unavailable	prior-anchor
+http_lane_reuse_test.go	TestCookieLaneDetectionParity	http.cookie	occurrence	related	sequence,occurrence	No decision parity or internal lane trace	prior-anchor
+http_lane_reuse_test.go	TestCookieLaneCompaction	http.cookie	occurrence	related	cookie-retain,sequence	Compaction strategy unavailable	contract
+http_launch_assembly_test.go	TestHTTPWordAssembly	http.field	binding	pending	-	No case-level binding assertion verified	index
+http_launch_assembly_test.go	TestHTTPLaunchEnvironment	http.field	binding	pending	-	No case-level binding assertion verified	index
+http_launch_assembly_test.go	TestControlBoundaryCarriers	http.field	binding	pending	-	No case-level binding assertion verified	index
+http_launch_assembly_test.go	TestHTTPLaunchOptionCase	http.field	binding	pending	-	No case-level binding assertion verified	index
+http_line_record_test.go	TestLineRecordFieldScope	http.field	binding	pending	-	No case-level binding assertion verified	index
+http_link_record_test.go	TestInertLinkRecord	http.field	binding	pending	-	No case-level binding assertion verified	index
+http_link_record_test.go	TestScreenInertLinkRecord	http.field	binding	pending	-	No case-level binding assertion verified	index
+http_link_record_test.go	TestIsolatedConstantAndRankedScalar	http.field	binding	pending	-	No case-level binding assertion verified	index
+http_link_record_test.go	TestScreenClickCaption	http.field	binding	pending	-	No case-level binding assertion verified	index
+http_location_proof_test.go	TestLocationProofRoles	http.field	binding	pending	-	No case-level binding assertion verified	index
+http_markup_region_test.go	TestHTTPMarkupRegions	http.field	binding	pending	-	No case-level binding assertion verified	index
+http_markup_region_test.go	TestHTTPComponentBinding	http.field	binding	pending	-	No case-level binding assertion verified	index
+http_member_scope_test.go	TestMemberObservationTraceParity	http.field	binding	pending	-	No case-level binding assertion verified	index
+http_member_scope_test.go	TestMemberAdmissionBoundary	http.field	binding	pending	-	No case-level binding assertion verified	index
+http_member_scope_test.go	TestMemberRecordMultipart	http.field	binding	pending	-	No case-level binding assertion verified	index
+http_metadata_test.go	TestHTTPMetadataFalsePositives	http.header	metadata	pending	-	No case-level metadata assertion verified	index
+http_metadata_test.go	TestHTTPMetadataExplainsSingleField	http.header	metadata	pending	-	No case-level metadata assertion verified	index
+http_metadata_test.go	TestHTTPMetadataDoesNotHideSibling	http.header	metadata	pending	-	No case-level metadata assertion verified	index
+http_metadata_test.go	TestHTTPMetadataRequiresCompleteField	http.header	metadata	pending	-	No case-level metadata assertion verified	index
+http_metadata_test.go	TestHTTPMetadataPreservesCustomStage	http.header	metadata	pending	-	No case-level metadata assertion verified	index
+http_metadata_test.go	TestHTTPReportedProxyAddress	http.header	metadata	pending	-	No case-level metadata assertion verified	index
+http_multi_test.go	TestHTTPMultiModels	http	multiplex	pending	-	No case-level multiplex assertion verified	index
+http_multi_test.go	TestHTTPMultiRegionIdentity	http	multiplex	pending	-	No case-level multiplex assertion verified	index
+http_multi_test.go	TestParamSlotAttack	http	multiplex	pending	-	No case-level multiplex assertion verified	index
+http_multi_test.go	TestHTTPGlobalPeaks	http	multiplex	pending	-	No case-level multiplex assertion verified	index
+http_multi_test.go	TestHTTPMultiPooling	http	multiplex	pending	-	No case-level multiplex assertion verified	index
+http_multi_test.go	TestHTTPMultiCoverageAndReuse	http	multiplex	pending	-	No case-level multiplex assertion verified	index
+http_multi_test.go	TestHTTPMultiWorkers	http	multiplex	pending	-	No case-level multiplex assertion verified	index
+http_multipart_test.go	TestMultipartFieldBoundaries	http.multipart	part-scope	partial	multipart,part-reset	Incomplete delimiters and transfers remain	prior-anchor
+http_multipart_test.go	TestMultipartTransferLimits	http.multipart	part-scope	pending	-	No bounded multipart transfer oracle	index
+http_multipart_test.go	TestMediaBudgetAndIsolation	http.multipart	part-scope	pending	-	Missing multipart media budget controls	index
+http_multipart_test.go	TestMultipartOversizeKeepsSibling	http.multipart	part-scope	pending	-	Need retained sibling proof after oversized content	index
+http_neutral_values_test.go	TestValueMemoCollisions	http.field	value-cache	pending	-	No cache collision oracle or admission probe	index
+http_neutral_values_test.go	TestValueMemoPageReuse	http.field	value-cache	related	ws-reuse,in-place	Serial outputs only, no cache hit or page evidence	contract
+http_neutral_values_test.go	TestValueMemoObservations	http.field	value-cache	pending	-	No public cache observation counter	index
+http_neutral_values_test.go	TestValueMemoNeedsLiveStats	http.field	value-cache	pending	-	No live-statistics or memoization probe	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedLiteralViews	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedMarkupScope	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedTokenScope	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedPathCandidate	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedHeaderRole	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedSearchScope	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedProxyStatusPair	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedCueParity	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedCacheRoleIsolation	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedProseCannotResolvePrompt	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedDatabaseBinding	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedExecutionBinding	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedQuotedRules	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedPathHeaderBinding	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedSharedFolds	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedNestedFilterScope	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_obfuscated_param_test.go	TestHTTPObfuscatedEntityWindowPriority	http.field	transformed-views	pending	-	No case-level transformed views assertion verified	index
+http_operation_test.go	TestHeaderTerminalOperation	http	operation	pending	-	No case-level operation assertion verified	index
+http_origin_message_test.go	TestBrowserOriginMessage	http	exchange	pending	-	No case-level exchange assertion verified	index
+http_param_embedding_test.go	TestHTTPProtocolLanes	http.field	role-projection	pending	-	No case-level role projection assertion verified	index
+http_param_embedding_test.go	TestHTTPPathAndSampleBoundaries	http.target	boundaries	partial	target,query-span	Sampling omitted	contract
+http_param_embedding_test.go	TestHTTPPairBoundaries	http.field	boundaries	partial	parameter,query-span	Bare and empty pairs only for named roles	contract
+http_param_embedding_test.go	TestHTTPParamEmbedding	http.field	projection	partial	http-depth,field-loc,field-prefix,in-place-explain,json-bits	Higher-tier and ranking parity remain	prior-anchor
+http_param_embedding_test.go	TestHTTPParamIntegrityAndReuse	http.field	workspace	partial	ws-reuse,header-isolation,field-loc,in-place	Detached public observables only	prior-anchor
+http_param_embedding_test.go	TestHTTPOverflowIsIsolatedAndBounded	http.field	budgets	related	limits,cookie-retain,json-budget	Other overflow causes unverified	contract
+http_param_embedding_test.go	TestHTTPOriginAndFieldScope	http.field	roles	partial	field-loc,query-span	Role scope only, no external origin attribution	contract
+http_param_embedding_test.go	TestHTTPParamJSONScopesAndArrays	http.json	structure	partial	json-owner,json-path,json-role	Full parameter ranking and metadata pending	prior-anchor
+http_param_embedding_test.go	TestHTTPParamBoundedLocations	http.field	roles	partial	field-loc,occurrence	Location caps and omission policy unverified	contract
+http_param_embedding_test.go	TestHTTPParamRequestOnlyPeers	http.field	role-projection	pending	-	No case-level role projection assertion verified	index
+http_param_embedding_test.go	TestHTTPParamProtocolAnomaly	http.field	role-projection	pending	-	No case-level role projection assertion verified	index
+http_param_embedding_test.go	TestPairKeyTransitions	http.field	boundaries	related	parameter,query-span,carrier-root	No complete key transition table	contract
+http_param_embedding_test.go	TestMetadataKeyTransitions	http.header	roles	related	header-token,media-view,media-reset	Body control only, metadata ranking unavailable	contract
+http_param_model_test.go	TestHTTPParamModel	model	parameter	excluded	-	Parameter inference excluded	index
+http_param_model_test.go	TestHTTPParamModelDecode	model	parameter	excluded	-	Requires learned state or inference outside parser tests	index
+http_param_model_test.go	TestHTTPParamReportCompatibility	model	parameter	excluded	-	Requires learned state or inference outside parser tests	index
+http_param_model_test.go	TestHTTPParamTriage	model	parameter	excluded	-	Requires learned state or inference outside parser tests	index
+http_path_facts_test.go	TestPathRegionTemplateIsolation	http.target	path	pending	-	No case-level path assertion verified	index
+http_path_operation_test.go	TestPathOperationScope	http.target	path	pending	-	No case-level path assertion verified	index
+http_path_projection_test.go	TestScreenPathProjection	http.target	path	pending	-	No case-level path assertion verified	index
+http_path_projection_test.go	TestPathProjectionSelectionAndOmission	http.target	path	pending	-	No case-level path assertion verified	index
+http_policy_report_test.go	TestScreenPolicyReport	http	decision	pending	-	No case-level decision assertion verified	index
+http_profile_test.go	TestProfileObservationUsesByteBudget	http	profile	pending	-	No case-level profile assertion verified	index
+http_profile_test.go	TestAuditClosedService	http	profile	pending	-	No case-level profile assertion verified	index
+http_protocol_deobfuscation_test.go	TestHTTPProtocolAndDeobfuscationZeroAlloc	http	protocol	pending	-	No case-level protocol assertion verified	index
+http_protocol_deobfuscation_test.go	TestHTTPDeobfCoverageAndZeroAlloc	http	protocol	pending	-	No case-level protocol assertion verified	index
+http_protocol_scan_test.go	TestRequestProtocolFlagsAndCoverage	http	framing	related	header-token,media-branch,response-flags	Unexposed protocol flags and anomaly policy	contract
+http_protocol_scan_test.go	TestRequestProtocolFlagWindows	http	protocol	pending	-	No case-level protocol assertion verified	index
+http_protocols_test.go	TestMultipartDualBoundaryRFC2047AndMissingBoundaryRecovery	http	protocol	pending	-	No case-level protocol assertion verified	index
+http_protocols_test.go	TestXMLSOAPGraphQLJSONAndHPPProtocolCompleteness	http	protocol	pending	-	No case-level protocol assertion verified	index
+http_protocols_test.go	TestProtobufWireASTAndPlaintextCodingRecoveryAndAntiPadding	http	protocol	pending	-	No case-level protocol assertion verified	index
+http_published_test.go	TestPublishedRead	http	compatibility	pending	-	No case-level compatibility assertion verified	index
+http_published_test.go	TestPublishedReadConfiguration	http	compatibility	pending	-	No case-level compatibility assertion verified	index
+http_published_test.go	TestPublishedReadProfileIsolation	http	compatibility	pending	-	No case-level compatibility assertion verified	index
+http_query_syntax_test.go	TestDirectoryFilterIsolation	http.query	syntax	pending	-	No case-level syntax assertion verified	index
+http_query_syntax_test.go	TestQueryOperatorRecordAndCarrier	http.query	syntax	pending	-	No case-level syntax assertion verified	index
+http_quoted_record_test.go	TestQuotedRecordScopes	http.field	quoted-record	pending	-	No case-level quoted record assertion verified	index
+http_quoted_record_test.go	TestScreenQuotedRecordEvidence	http.field	quoted-record	pending	-	No case-level quoted record assertion verified	index
+http_quoted_record_test.go	TestQuotedRecordLegacyProjections	http.field	quoted-record	pending	-	No case-level quoted record assertion verified	index
+http_rank_test.go	TestRankBandsExact	http	ranking	pending	-	No case-level ranking assertion verified	index
+http_rank_test.go	TestRankDeferralBoundaries	http	ranking	pending	-	No case-level ranking assertion verified	index
+http_rank_test.go	TestRankBandCustomModels	http	ranking	pending	-	No case-level ranking assertion verified	index
+http_rank_test.go	TestShallowRankMiddleFeatures	http	ranking	pending	-	No case-level ranking assertion verified	index
+http_rank_test.go	TestRankGridExact	http	ranking	pending	-	No case-level ranking assertion verified	index
+http_rank_test.go	TestRankGridDeferredBranch	http	ranking	pending	-	No case-level ranking assertion verified	index
+http_reads_test.go	TestReportQueryState	http.query	report	pending	-	No case-level report assertion verified	index
+http_reads_test.go	TestScreenReportQueryBoundaries	http.query	report	pending	-	No case-level report assertion verified	index
+http_record_test.go	TestRecordProtobufShape	http.field	records	pending	-	No case-level records assertion verified	index
+http_record_test.go	TestRecordProtobufContract	http.field	records	pending	-	No case-level records assertion verified	index
+http_record_test.go	TestRecordGzipIntegrity	http.field	records	pending	-	No case-level records assertion verified	index
+http_record_test.go	TestRecordPlanIsolation	http.field	records	pending	-	No case-level records assertion verified	index
+http_record_test.go	TestRecordShadowCoverage	http.field	records	pending	-	No case-level records assertion verified	index
+http_record_test.go	TestRecordCandidateAndSelectionLimits	http.field	records	pending	-	No case-level records assertion verified	index
+http_record_test.go	TestRecordGzipJSONEvidence	http.field	records	pending	-	No case-level records assertion verified	index
+http_record_test.go	TestRecordBudgetAndFraming	http.field	records	pending	-	No case-level records assertion verified	index
+http_regions_test.go	TestRegionGroupCollisions	http.field	regions	pending	-	Need collision-controlled group identifiers	index
+http_regions_test.go	TestRegionGroupIndexSpill	http.field	regions	pending	-	No group-index spill oracle	index
+http_regions_test.go	TestHTTPRegionsSelectionPreservesContext	http.field	selection	related	selection,occurrence	Role ranking and tie ordering unverified	prior-anchor
+http_regions_test.go	TestHTTPRegionsWideAndBudgeted	http.field	budgets	partial	limits,selection	No wide-region stress corpus	prior-anchor
+http_regions_test.go	TestHTTPRegionsDynamicAndLateValue	http.field	regions	pending	-	No case-level regions assertion verified	index
+http_regions_test.go	TestHTTPRegionsCookieValueAndSaturation	http.cookie	budgets	partial	cookie-saturation,cookie-retain,cookie-cap	Detector value caps separate from name capacity	prior-anchor
+http_regions_test.go	TestHTTPRegionsCoverageAndErrors	http.field	budgets	partial	omission,limits	Other error classes need independent oracles	prior-anchor
+http_regions_test.go	TestHTTPRegionsRefocusOptIn	http.field	regions	pending	-	No case-level regions assertion verified	index
+http_regions_test.go	TestHTTPRegionsWorkerReuse	http.field	workspace	related	ws-reuse,trace-reset	No background workers or concurrency	prior-anchor
+http_regions_test.go	TestHTTPRegionsReuseAllocs	http.field	allocations	partial	warm-alloc	No claim for other detector configurations	prior-anchor
+http_regions_test.go	TestHTTPRegionHeaderNames	http.header	names	partial	header-token,media-branch	No region ranking for header fields	contract
+http_regions_test.go	TestHTTPMultipartFieldOwnership	http.multipart	part-scope	partial	multipart,part-reset	More media and part encodings remain	prior-anchor
+http_regions_test.go	TestHTTPScalarCandidateBitExact	http.field	projection	partial	scalar-bits,field-prefix	Candidate ranking unavailable	prior-anchor
+http_regions_test.go	TestHTTPFastScalarSecurityBoundaries	http.field	regions	pending	-	No case-level regions assertion verified	index
+http_relation_test.go	TestPlacedLabels	http.field	relations	pending	-	No case-level relations assertion verified	index
+http_repeat_values_test.go	TestRepeatedValueAdmission	http.field	occurrence	related	sequence	Repetition is visible, internal admission is not	contract
+http_repeat_values_test.go	TestRepeatedHTTPValuesAcrossBatches	http.field	batch	partial	sequence,ws-reuse	No proof of actual internal batch boundaries	contract
+http_request_prefix_test.go	TestRequestPrefix	http.target	framing	related	fixed-prefix,target	The request line itself is not truncated	contract
+http_request_record_test.go	TestRequestRecordTransport	http	transport	related	fixed-pair,reply-reset	No request record policy check	contract
+http_request_record_test.go	TestNestedRecordPredicateCarriers	http.target	message	pending	-	No case-level message assertion verified	index
+http_result_test.go	TestHTTPDetectionResult	http	result	pending	-	No case-level result assertion verified	index
+http_result_test.go	TestHTTPResultCoverage	http	completeness	related	omission	No full result schema comparison	contract
+http_result_test.go	TestHTTPResultScoreAndTraceReuse	http	result	partial	detached,trace-reset	No score comparison rerun	prior-anchor
+http_result_test.go	TestHTTPResultThenBorrowedVectors	http	result	pending	-	No case-level result assertion verified	index
+http_result_test.go	TestHTTPDetailDetached	http	result	partial	detached	Detached benign outputs only	contract
+http_result_test.go	TestHTTPShadowResultInto	http	shadow	partial	detached	Only prior shadow-enabled controls	prior-anchor
+http_retained_test.go	TestRetainedScalarGramKeys	http.field	retained-features	pending	-	No case-level retained features assertion verified	index
+http_retained_test.go	TestRetainedStreamGramKeys	http.field	retained-features	pending	-	No case-level retained features assertion verified	index
+http_retained_test.go	TestRetainedProjectionSlotReuse	http.field	retained-features	pending	-	No case-level retained features assertion verified	index
+http_retained_test.go	TestRetainedNormalizedGramKeys	http.field	retained-features	pending	-	No case-level retained features assertion verified	index
+http_retained_test.go	TestPackedRegionGramProjection	http.field	retained-features	pending	-	No case-level retained features assertion verified	index
+http_retained_test.go	TestRetainedCompactGramViews	http.field	retained-features	pending	-	No case-level retained features assertion verified	index
+http_review_reason_test.go	TestReviewReasons	http	review	pending	-	No case-level review assertion verified	index
+http_review_test.go	TestHTTPReviewInline	http	review	pending	-	No case-level review assertion verified	index
+http_review_test.go	TestHTTPReviewGatesAndOrdering	http	review	pending	-	No case-level review assertion verified	index
+http_review_test.go	TestHTTPReviewModelValidationAndBounds	http	review	pending	-	No case-level review assertion verified	index
+http_review_test.go	TestHTTPReviewProfilesAndWorkers	http	review	pending	-	No case-level review assertion verified	index
+http_review_test.go	TestOperationalReviewAndIssueBucketing	http	review	pending	-	No case-level review assertion verified	index
+http_review_test.go	TestHTTPVerifiedReviewGuards	http	review	pending	-	No case-level review assertion verified	index
+http_rpc_test.go	TestScreenRPCFraming	http.body	rpc	pending	-	No case-level rpc assertion verified	index
+http_rpc_test.go	TestScreenRPCProtobuf	http.body	rpc	pending	-	No case-level rpc assertion verified	index
+http_rpc_test.go	TestScreenRPCTransport	http.body	rpc	pending	-	No case-level rpc assertion verified	index
+http_rpc_test.go	TestHTTPObfuscatedPackedProtoMarker	http.body	rpc	pending	-	No case-level rpc assertion verified	index
+http_rpc_test.go	TestHTTPObfuscatedPackedRPCNumbers	http.body	rpc	pending	-	No case-level rpc assertion verified	index
+http_rpc_test.go	TestHTTPObfuscatedProtoTextPreserved	http.body	rpc	pending	-	No case-level rpc assertion verified	index
+http_scalar_relations_test.go	TestHTTPScalarRelationsBeforeSelection	http.field	scalar-relations	pending	-	No case-level scalar relations assertion verified	index
+http_scalar_relations_test.go	TestHTTPRelationSpanGuards	http.field	scalar-relations	pending	-	No case-level scalar relations assertion verified	index
+http_screen_framing_test.go	TestInlineFramingCoverage	http	framing	related	message-end,eof-call,fixed-prefix	Inline screening counters pending	contract
+http_screen_test.go	TestScreenDNSLabelPreservesRedirect	http	screening	pending	-	No case-level screening assertion verified	index
+http_screen_test.go	TestScreenCoverageAndReuse	http	workspace	related	trace-reset,ws-reuse	Screening counters unavailable	contract
+http_screen_test.go	TestScreenProxyEntryBinding	http	screening	pending	-	No case-level screening assertion verified	index
+http_screen_test.go	TestScreenProxyRequiresCompleteReport	http	screening	pending	-	No case-level screening assertion verified	index
+http_screen_test.go	TestScreenClosedService	http	screening	pending	-	No case-level screening assertion verified	index
+http_screen_test.go	TestScreenLocalEvidence	http	screening	pending	-	No case-level screening assertion verified	index
+http_screen_test.go	TestScreenDecodedMarkupPair	http	screening	pending	-	No case-level screening assertion verified	index
+http_screen_test.go	TestScreenResolutionRequiresIsolatedCues	http	screening	pending	-	No case-level screening assertion verified	index
+http_screen_test.go	TestScreenGroupStorageAlternatingRequests	http	workspace	related	headers,ws-reuse	No group storage identity oracle	contract
+http_screen_test.go	TestScreenMixedDirectionText	http	exchange	partial	direction,response-flags	No screening policy comparison	contract
+http_screen_test.go	TestScreenLatinLettersAndControlOrigins	http	screening	pending	-	No case-level screening assertion verified	index
+http_screen_test.go	TestScreenSQLPartialChain	http	screening	pending	-	No case-level screening assertion verified	index
+http_screen_test.go	TestScreenLiteralPlusByLocation	http.field	decode	partial	plus,plus-reset,cookie-plus	Other carriers and final screen unverified	prior-anchor
+http_screen_test.go	TestScreenCodeAndDocGenreProvenance	http	screening	pending	-	No case-level screening assertion verified	index
+http_selection_probe_test.go	TestHTTPSelectionProbePool	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_selection_probe_test.go	TestHTTPSelectionProbeIsolation	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_semantic_rank_test.go	TestHTTPSemanticBinding	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_semantic_rank_test.go	TestHTTPSemanticOnePass	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_semantic_rank_test.go	TestHTTPSemanticScalarCoverage	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_semantic_rank_test.go	TestHTTPSemanticProjectionParity	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_semantic_rank_test.go	TestHTTPInterpretationLimits	http.field	selection	pending	-	No case-level selection assertion verified	index
+http_semantic_training_test.go	TestSemanticObservationParity	model	training	excluded	-	Requires learned state or inference outside parser tests	index
+http_semantic_training_test.go	TestHTTPSemanticValueExport	model	training	excluded	-	Requires learned state or inference outside parser tests	index
+http_semantic_values_test.go	TestHTTPValueReadings	http.field	semantics	pending	-	No case-level semantics assertion verified	index
+http_semantic_values_test.go	TestHTTPSemanticValueParity	http.field	semantics	pending	-	No case-level semantics assertion verified	index
+http_semantic_values_test.go	TestHTTPSemanticValueOptions	http.field	semantics	pending	-	No case-level semantics assertion verified	index
+http_semantic_values_test.go	TestHTTPSemanticValueNoWire	http.field	semantics	pending	-	No case-level semantics assertion verified	index
+http_shadow_basis_test.go	TestHTTPShadowEnvelope	http	shadow	pending	-	No case-level shadow assertion verified	index
+http_shadow_basis_test.go	TestHTTPShadowScalarCall	http	shadow	pending	-	No case-level shadow assertion verified	index
+http_shadow_basis_test.go	TestHTTPShadowReducerOwnership	http	shadow	pending	-	No case-level shadow assertion verified	index
+http_shadow_basis_test.go	TestHTTPShadowPrefersBoundTrack	http	shadow	pending	-	No case-level shadow assertion verified	index
+http_shadow_test.go	TestHTTPShadowEvidence	http	shadow	pending	-	No case-level shadow assertion verified	index
+http_shadow_test.go	TestHTTPShadowUncertainty	http	shadow	pending	-	No case-level shadow assertion verified	index
+http_shadow_test.go	TestHTTPShadowAttribution	http	shadow	pending	-	No case-level shadow assertion verified	index
+http_shadow_test.go	TestHTTPShadowWorkers	http	shadow	pending	-	No case-level shadow assertion verified	index
+http_shadow_test.go	TestHTTPShadowVerifiedReview	http	shadow	pending	-	No case-level shadow assertion verified	index
+http_source_test.go	TestHTTPPositionRoles	http.field	roles	partial	field-loc,set-cookie,multipart,carrier-fold	Missing header and document roles	prior-anchor
+http_source_test.go	TestHTTPAttributeWireCoordinates	http.field	source	pending	-	No case-level source assertion verified	index
+http_source_test.go	TestHTTPNamedXMLContent	http.field	source	pending	-	No case-level source assertion verified	index
+http_source_test.go	TestHTTPSourceCoordinates	http.field	source	partial	query-span,chunk-span,piece-map	Not every carrier or transformation	prior-anchor
+http_source_test.go	TestHTTPSourceFormEdges	http.form	boundaries	partial	parameter,chunk-span,chunk-decode,fixed-pair	More media and character encodings pending	prior-anchor
+http_source_test.go	TestHTTPSourceChunkBounds	http.body	source	partial	chunk-span,piece-map,mapped-limit	Mapping coverage beyond retained ranges unverified	prior-anchor
+http_source_test.go	TestRPCPositionUsesObservedJSON	http.field	source	pending	-	No case-level source assertion verified	index
+http_sql_comparison_test.go	TestScreenQuotedComparison	http.field	numeric	pending	-	No case-level numeric assertion verified	index
+http_sql_numeric_test.go	TestHTTPNumericSQLLocations	http.field	numeric	pending	-	No case-level numeric assertion verified	index
+http_sql_numeric_test.go	TestHTTPNumericDecodedField	http.field	numeric	pending	-	No case-level numeric assertion verified	index
+http_sql_numeric_test.go	TestHTTPNumericPathBoundary	http.field	numeric	pending	-	No case-level numeric assertion verified	index
+http_sql_numeric_test.go	TestHTTPQualifiedCaptions	http.field	numeric	pending	-	No case-level numeric assertion verified	index
+http_structural_inner_test.go	TestHTTPStructureCookieView	http	structure	pending	-	No case-level structure assertion verified	index
+http_structural_inner_test.go	TestHTTPStructureInnerXML	http	structure	pending	-	No case-level structure assertion verified	index
+http_structural_inner_test.go	TestHTTPStructureXMLAttributeSources	http	structure	pending	-	No case-level structure assertion verified	index
+http_structural_inner_test.go	TestHTTPStructureInnerSlots	http	structure	pending	-	No case-level structure assertion verified	index
+http_structural_test.go	TestMetricMatcherIsNotAPath	http	structure	pending	-	No case-level structure assertion verified	index
+http_structural_test.go	TestHTTPStructureSlots	http	structure	pending	-	No case-level structure assertion verified	index
+http_structural_test.go	TestHTTPFieldProjectionRoles	http.field	role-projection	partial	field-loc,carrier-fold,neighbor-reuse	Other locations and higher tiers unverified	contract
+http_structural_test.go	TestHTTPInterpretations	http	structure	pending	-	No case-level structure assertion verified	index
+http_structural_test.go	TestStructureConfiguration	http	structure	pending	-	No case-level structure assertion verified	index
+http_structural_test.go	TestContainerObservationScope	http	structure	pending	-	No case-level structure assertion verified	index
+http_structure_test.go	TestScalarArrayEvidence	http.json	structure	partial	json-owner,json-role,json-number	No detector ranking of array values	contract
+http_structure_test.go	TestEmbeddedFileWord	http	structure	pending	-	No case-level structure assertion verified	index
+http_structure_test.go	TestScreenMetadataProof	http	structure	pending	-	No case-level structure assertion verified	index
+http_structure_test.go	TestScreenJSONTypeScope	http.json	roles	related	json-role,json-word	No complete type-screening policy	contract
+http_structure_test.go	TestGraphVariableContext	http	structure	pending	-	No case-level structure assertion verified	index
+http_structure_test.go	TestGraphQueryGrammar	http	structure	pending	-	No case-level structure assertion verified	index
+http_structure_test.go	TestScreenScalarMemberOwnership	http.json	roles	related	json-path,json-role,json-number	No full policy or rank attribution	contract
+http_target_test.go	TestScreenPrivateTarget	http.target	scope	pending	-	No case-level scope assertion verified	index
+http_target_test.go	TestScreenPrivateTargetGaps	http.target	scope	pending	-	No case-level scope assertion verified	index
+http_target_test.go	TestSystemPathFieldAndTrackIsolation	http.target	scope	pending	-	No case-level scope assertion verified	index
+http_template_scalar_test.go	TestTemplateScalarFieldScope	http.field	template	pending	-	No case-level template assertion verified	index
+http_template_test.go	TestScreenTemplateContext	http.field	template	pending	-	No case-level template assertion verified	index
+http_template_test.go	TestPugExtensionCue	http.field	template	pending	-	No case-level template assertion verified	index
+http_terminal_test.go	TestTerminalBodyEvidence	http.body	terminal	partial	eof-call,eof-span	No detector policy evidence lookup	contract
+http_timing_test.go	TestTimingRecordGrammar	http.field	timing-record	pending	-	No case-level timing record assertion verified	index
+http_timing_test.go	TestTimingReportScreen	http.field	timing-record	pending	-	No case-level timing record assertion verified	index
+http_timing_test.go	TestTimingReportIsolation	http.field	timing-record	pending	-	No case-level timing record assertion verified	index
+http_trace_test.go	TestProjectionFieldTrace	http.field	tracing	partial	occurrence,field-loc	No full internal projection trace	contract
+http_trace_test.go	TestTraceEqualityOrderAndEviction	http.field	occurrence	partial	occurrence,sequence	Eviction and retention order remain	contract
+http_trace_test.go	TestTraceComponents	http.field	tracing	pending	-	No case-level tracing assertion verified	index
+http_trace_test.go	TestScreenNameBudgetAndValueIsolation	http.cookie	budgets	partial	cookie-cap,cookie-retain	Screen-specific cap unavailable	contract
+http_trace_test.go	TestTracePlusOrigin	http.field	source	partial	operator-span,plus-reset,plus	Does not inspect private trace	contract
+http_trace_test.go	TestWireSpanTrace	http.field	source	partial	chunk-span,query-span,piece-map	Nonlocal transforms and unretained spans remain	contract
+http_transport_test.go	TestScreenFramingAndLimits	http.body	framing	partial	truncated,head,limits	No full byte-limit table	contract
+http_transport_test.go	TestScreenStandardByteLimit	http.body	transport	pending	-	No case-level transport assertion verified	index
+http_transport_test.go	TestScreenRecordReserve	http.body	transport	pending	-	No case-level transport assertion verified	index
+http_transport_test.go	TestScreenLargeOffsetReuse	http.body	transport	pending	-	No case-level transport assertion verified	index
+http_transport_test.go	TestScreenChunkedCoverage	http.body	chunked	partial	chunk-span,chunk-decode,gap-span	Screen accounting outside mapped spans	contract
+http_transport_test.go	TestScreenContentCoding	http.body	transport	pending	-	No case-level transport assertion verified	index
+http_transport_test.go	TestScreenCharsetLimits	http.body	transport	pending	-	No case-level transport assertion verified	index
+http_transport_test.go	TestIncompleteSiblingKeepsFieldDecision	http.field	recovery	related	truncated,json-repair,fixed-pair	Committed prefix only, no policy decision	contract
+http_tree_block_test.go	TestHTTPLevelTrees	http	selection	pending	-	No case-level selection assertion verified	index
+http_tree_block_test.go	TestHTTPLevelTreeCustomDepth	http	selection	pending	-	No case-level selection assertion verified	index
+http_tree_block_test.go	TestHTTPResumeCustomForest	http	selection	pending	-	No case-level selection assertion verified	index
+http_tree_block_test.go	TestHTTPPoolPlan	http	selection	pending	-	No case-level selection assertion verified	index
+http_user_agent_test.go	TestUserAgentCacheParity	http.header	value-cache	partial	headers,header-isolation	Public equality only, no hit counter	contract
+http_user_agent_test.go	TestUserAgentCacheNoAdmission	http.header	reuse	pending	-	No direct cache admission counter	index
+http_user_agent_test.go	TestHeaderCacheIsolation	http.header	isolation	partial	headers,reply-code,header-isolation	No private cache occupancy	contract
+http_user_agent_test.go	TestHeaderCacheDeferredSketch	http.header	reuse	pending	-	Deferred header sketch path not observable	index
+http_values_test.go	TestHTTPValueCookieAndDelta	http.field	value-cache	pending	-	No case-level value cache assertion verified	index
+http_values_test.go	TestHTTPValueSlotReplacement	http.field	value-cache	related	in-place,in-place-explain	No private slot identity trace	contract
+http_values_test.go	TestHTTPValueModel	http.field	value-cache	pending	-	No case-level value cache assertion verified	index
+http_values_test.go	TestHTTPFilterTreeBounds	http.field	value-cache	pending	-	No case-level value cache assertion verified	index
+http_wire_framing_test.go	TestJSONContainerFraming	http.json	framing	partial	json-path,json-repair,json-budget	Other grammar errors and stack limits remain	prior-anchor
+http_wire_framing_test.go	TestJSONContainerFramingOffsets	http.json	source	partial	json-escape,json-owner,json-role	Other event kinds remain unchecked	prior-anchor
+http_wire_framing_test.go	TestWireMessageFraming	http	framing	partial	message-end,response-flags,truncated,head,dispatch,header-token,fixed-prefix,eof-call	Incomplete framing and duplicate headers remain	prior-anchor
+http_wire_framing_test.go	TestChunkExtensionSyntax	http.body	chunked	partial	gap-span	Only a complete chunk with an extension	prior-anchor
+http_wire_framing_test.go	TestFoldedHeaderTrace	http	framing	pending	-	Header continuation trace requires separate disjoint source spans	index
+http_wire_framing_test.go	TestFoldedHeadersBounded	http	framing	pending	-	No explicit folded header resource guard assertion	index
+http_wire_integrity_test.go	TestTrustHeaderPoisoningAndAllBaseIPCanonicalization	http	wire-integrity	pending	-	No case-level wire integrity assertion verified	index
+http_wire_integrity_test.go	TestDualViewHTTPSmugglingAndDesync	http	wire-integrity	pending	-	No case-level wire integrity assertion verified	index
+http_worker_test.go	TestHTTPPlanLimits	http	budgets	related	limits	No per-worker configuration matrix	contract
+http_worker_test.go	TestHTTPWorkerTransport	http	worker	pending	-	No case-level worker assertion verified	index
+http_worker_test.go	TestHTTPWorkerAdmission	http	worker	pending	-	No case-level worker assertion verified	index
+http_worker_test.go	TestHTTPWorkerContention	http	worker	pending	-	No case-level worker assertion verified	index
+http_worker_test.go	TestHTTPWorkerPlanRetention	http	worker	pending	-	No case-level worker assertion verified	index
+http_worker_test.go	TestHTTPWorkerSwap	http	worker	pending	-	No case-level worker assertion verified	index
+internal/asciispan/pairs_test.go	TestPairBlocks	internal	primitives	excluded	-	Private implementation has no direct public test oracle here	index
+internal/asciispan/scan_test.go	TestASCIISpan	internal	primitives	excluded	-	Private implementation has no direct public test oracle here	index
+internal/asciispan/scan_test.go	TestASCIISpanFlagBoundary	internal	primitives	excluded	-	Private implementation has no direct public test oracle here	index
+internal/featureplan/mask_test.go	TestFirstUse	internal	primitives	excluded	-	Private implementation has no direct public test oracle here	index
+internal/fieldpool/pool_test.go	TestAddBits	internal	primitives	excluded	-	Private implementation has no direct public test oracle here	index
+internal/fieldpool/pool_test.go	TestScaleBits	internal	primitives	excluded	-	Private implementation has no direct public test oracle here	index
+internal/httpwalk/tree_test.go	TestCutNeighbors	internal	primitives	excluded	-	Private implementation has no direct public test oracle here	index
+internal/httpwalk/tree_test.go	TestBlockOrderAndBounds	internal	primitives	excluded	-	Private implementation has no direct public test oracle here	index
+internal/ordered/columns_test.go	TestColumnOrder	internal	primitives	excluded	-	Private implementation has no direct public test oracle here	index
+internal/ordered/query_test.go	TestPreparedQueryRanges	internal	primitives	excluded	-	Private implementation has no direct public test oracle here	index
+internal/ordered/rows_arm64_test.go	TestVerifiedRows	internal	primitives	excluded	-	Private implementation has no direct public test oracle here	index
+launch_options_test.go	TestLaunchOptionRoles	payload	options	pending	-	No case-level options assertion verified	index
+lexical_test.go	TestLexicalModelRoundTrip	model	lexical	excluded	-	Requires learned state or inference outside parser tests	index
+lexical_test.go	TestLexicalFeatureBudget	model	lexical	excluded	-	Requires learned state or inference outside parser tests	index
+lexical_test.go	TestLexicalKeyOrder	model	lexical	excluded	-	Requires learned state or inference outside parser tests	index
+lexical_test.go	TestLexicalSparseProjection	model	lexical	excluded	-	Requires learned state or inference outside parser tests	index
+lexical_test.go	TestLexicalEmptyRowsPreserveNormalization	model	lexical	excluded	-	Requires learned state or inference outside parser tests	index
+lexical_test.go	TestLexicalRowPacking	model	lexical	excluded	-	Requires learned state or inference outside parser tests	index
+lexical_test.go	TestPositiveAttackResidualDamping	model	lexical	excluded	-	Requires learned state or inference outside parser tests	index
+lexical_test.go	TestDowngradeCalibrationExtension	model	lexical	excluded	-	Requires learned state or inference outside parser tests	index
+lexical_test.go	TestLexicalVerdictCalibrationAndBatches	model	lexical	excluded	-	Requires learned state or inference outside parser tests	index
+message_descriptor_http_test.go	TestMessageDescriptorFieldOwnership	http	descriptor	pending	-	No case-level descriptor assertion verified	index
+message_descriptor_test.go	TestMessageDescriptorEvents	payload	descriptor	pending	-	No case-level descriptor assertion verified	index
+morpheme/application_test.go	TestStatementCallOwnership	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/application_test.go	TestStatementCallRequiresClosedOwner	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/call_predicate_test.go	TestCallPredicateBindings	partialast	call-binding	partial	binding,head-args	No full predicate relation matrix	prior-anchor
+morpheme/call_predicate_test.go	TestProjectedRowStaysWithinCall	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/call_predicate_test.go	TestIdentifierFoldIsExplicit	partialast	dictionary	partial	wide-match,wide-origin,word-class	Only declared ASCII folding and tested boundaries	prior-anchor
+morpheme/call_predicate_test.go	TestSealedIdentifierScope	partialast	dictionary	related	word-overlap,wide-match	Only tested whole-token and suffix boundaries	contract
+morpheme/call_predicate_test.go	TestCallNullTestOwnership	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/call_predicate_test.go	TestGuardedCall	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/call_predicate_test.go	TestGuardedCallNestedReductions	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/call_predicate_test.go	TestGuardedCallOwnerAndTransport	partialast	call-binding	related	child,head-args	Extra predicates and transport rules pending	contract
+morpheme/choice_test.go	TestProjectedChoiceRelations	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/column_terms_test.go	TestColumnPunctuation	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/column_terms_test.go	TestColumnTermProvenance	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/column_terms_test.go	TestColumnLiteralAndFileRange	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/columns_test.go	TestColumnLayout	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/columns_test.go	TestIncompleteColumns	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/columns_test.go	TestColumnTermsAndVersions	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/control_predicate_test.go	TestControlDelimitedPredicate	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/core_vector_test.go	TestCoreVectorParity	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/counted_test.go	TestCompleteCountedRecord	partialast	predicates	pending	-	No case-level predicates assertion verified	index
+morpheme/decimal_test.go	TestDecimalIdentityBySplit	partialast	decimal	partial	decimal-split,decimal-value	Finite rational subset, no historical formatter comparison	prior-anchor
+morpheme/decimal_test.go	TestDecimalIdentityCanonical	partialast	decimal	partial	decimal-value,decimal-width	No canonical private key oracle	prior-anchor
+morpheme/decimal_test.go	TestExactDecimalRelations	partialast	comparison	partial	decimal-truth,decimal-width	Wider arithmetic remains unknown	prior-anchor
+morpheme/decimal_test.go	TestDecimalArithmeticAgainstRationals	partialast	reduction	partial	decimal-value,arithmetic	No full rational operation grid	prior-anchor
+morpheme/declaration_test.go	TestNamedDeclaration	partialast	elements	pending	-	No case-level elements assertion verified	index
+morpheme/elements_test.go	TestElementLayout	partialast	elements	pending	-	No case-level elements assertion verified	index
+morpheme/elements_test.go	TestQualifiedElementLayout	partialast	elements	pending	-	No case-level elements assertion verified	index
+morpheme/escaped_test.go	TestEscapedOperandOwnership	partialast	source	partial	quote-origin,operator-span	Non-numeric operand grammar remains	contract
+morpheme/escaped_test.go	TestEscapedOperandRejectsPartialTerm	partialast	escaping	pending	-	No case-level escaping assertion verified	index
+morpheme/escaped_test.go	TestEscapedOperandLimits	partialast	budgets	related	transform-limit	No private operand-specific size cap	contract
+morpheme/escaped_test.go	TestEscapedFormValueIsolation	http.form	isolation	partial	decoder-reset,parameter,chunk-decode	Other escape dialects unverified	prior-anchor
+morpheme/escaped_test.go	TestEscapedFormValueLimitsAndFraming	http.form	boundaries	related	chunk-span,separator	No value limit parity	contract
+morpheme/fence_test.go	TestDocumentFences	partialast	fences	pending	-	No case-level fences assertion verified	index
+morpheme/fence_test.go	TestDocumentFenceScopes	partialast	fences	pending	-	No case-level fences assertion verified	index
+morpheme/field_test.go	TestLiteralProofAndViewPrefix	payload	views	partial	view-cost,view-mask	No old literal proof path	contract
+morpheme/field_test.go	TestTransportFlushesEveryKindOfCarry	partialast	field-state	partial	carry,escape-end,transform-reset,nibble-reset	No exhaustive set of transport carries	prior-anchor
+morpheme/field_test.go	TestDecodedQuoteKeepsOriginalHalfOpenSpan	partialast	source	partial	quote-origin	Only the declared quote dialects	contract
+morpheme/field_test.go	TestLocalBindingFollowsExpressionNotDocument	partialast	call-binding	partial	heads,head-args	Does not reuse document windows	prior-anchor
+morpheme/field_test.go	TestTopKRetainsBindingAfterPrefixEviction	partialast	field-state	pending	-	No case-level field state assertion verified	index
+morpheme/field_test.go	TestClauseRequiresContinuation	partialast	field-state	pending	-	No case-level field state assertion verified	index
+morpheme/field_test.go	TestOnlyClosedSingleExpressionCarriesTruth	partialast	field-state	pending	-	No case-level field state assertion verified	index
+morpheme/field_test.go	TestBoundedRecordPathAndAdjacentClosers	partialast	field-state	pending	-	No case-level field state assertion verified	index
+morpheme/field_test.go	TestOperandGapsKeepEffectiveOrigin	partialast	source	partial	operator-gap,operator-span	Other operand classes remain	contract
+morpheme/field_test.go	TestDeclaredTransportIsLexicalUntilDecoded	payload	views	partial	view-mask,plus,query-delim	Other transformation policies remain	prior-anchor
+morpheme/field_test.go	TestBoundedNamedScopesAndPathSegments	partialast	field-state	pending	-	No case-level field state assertion verified	index
+morpheme/field_test.go	TestResidualPercentIsOpaqueAtDeclaredDepth	payload	views	partial	view-mask	One escaped percent layer, not policy admission	contract
+morpheme/field_test.go	TestStructuralBoundariesAndTokenWidth	partialast	dictionary	partial	wide-match,wide-origin	No full token budget matrix	contract
+morpheme/field_test.go	TestIncompleteSelectorsAreFlatAndUnknown	partialast	field-state	pending	-	No case-level field state assertion verified	index
+morpheme/field_test.go	TestNegationAndHyphenatedNames	partialast	field-state	pending	-	No case-level field state assertion verified	index
+morpheme/field_test.go	TestCompletedBlockHeadersAreLocal	partialast	field-state	pending	-	No case-level field state assertion verified	index
+morpheme/field_test.go	TestQualifiedWordOperatorsStayLocal	partialast	field-state	pending	-	No case-level field state assertion verified	index
+morpheme/field_test.go	TestLeadingSelectorKeepsOnlyItsOwnOperand	partialast	field-state	pending	-	No case-level field state assertion verified	index
+morpheme/filter_test.go	TestScalarFilterRelationAndOwnership	partialast	structures	pending	-	No case-level structures assertion verified	index
+morpheme/filter_test.go	TestScalarFilterRejectsUnboundEvidence	partialast	structures	pending	-	No case-level structures assertion verified	index
+morpheme/indexed_test.go	TestIndexedWrites	partialast	structures	pending	-	No case-level structures assertion verified	index
+morpheme/indexed_test.go	TestIndexedWriteRequiresCompleteIdentity	partialast	structures	pending	-	No case-level structures assertion verified	index
+morpheme/indexed_test.go	TestIndexOrderBoundsAndIdentity	partialast	structures	pending	-	No case-level structures assertion verified	index
+morpheme/indexed_test.go	TestScalarRebindingsRemainFieldLocal	partialast	structures	pending	-	No case-level structures assertion verified	index
+morpheme/indexed_test.go	TestIndexOrderPathOwnership	partialast	structures	pending	-	No case-level structures assertion verified	index
+morpheme/indexed_test.go	TestIsolatedAssignmentSiblings	partialast	structures	pending	-	No case-level structures assertion verified	index
+morpheme/interpolation_test.go	TestInterpolationGrammar	partialast	structures	pending	-	No case-level structures assertion verified	index
+morpheme/interpolation_test.go	TestInterpolationIncomplete	partialast	structures	pending	-	No case-level structures assertion verified	index
+morpheme/interpolation_test.go	TestBoundInterpolationIdentity	partialast	structures	pending	-	No case-level structures assertion verified	index
+morpheme/interpolation_test.go	TestCompleteMemberApplication	partialast	structures	pending	-	No case-level structures assertion verified	index
+morpheme/invocation_test.go	TestInvocationOwnership	partialast	call-binding	partial	head-args,binding,list-refs	Member calls and alternative call syntaxes pending	prior-anchor
+morpheme/invocation_test.go	TestInvocationIsolation	partialast	isolation	partial	heads,carry	No original invocation matrix	prior-anchor
+morpheme/layout_test.go	TestLayoutSpelling	partialast	line-layout	pending	-	No case-level line layout assertion verified	index
+morpheme/layout_test.go	TestLayoutCoverage	partialast	line-layout	pending	-	No case-level line layout assertion verified	index
+morpheme/line_pair_test.go	TestEscapedLinePair	partialast	line-layout	pending	-	No case-level line layout assertion verified	index
+morpheme/line_pair_test.go	TestEscapedLinePairBoundaries	partialast	line-layout	pending	-	No case-level line layout assertion verified	index
+morpheme/line_pair_test.go	TestLinePairDeclaredOrigins	partialast	line-layout	pending	-	No case-level line layout assertion verified	index
+morpheme/lines_test.go	TestCompleteLineRecord	partialast	line-layout	pending	-	No case-level line layout assertion verified	index
+morpheme/lines_test.go	TestLineRecordOpeningSurvivesSymbolReuse	partialast	line-layout	pending	-	No case-level line layout assertion verified	index
+morpheme/lines_test.go	TestLineRecordPartialRotationIsReadOnly	partialast	line-layout	pending	-	No case-level line layout assertion verified	index
+morpheme/lines_test.go	TestInitialLineSection	partialast	line-layout	pending	-	No case-level line layout assertion verified	index
+morpheme/literal_test.go	TestLiteralBindingOwnership	partialast	literals	pending	-	No case-level literals assertion verified	index
+morpheme/literal_test.go	TestLiteralBindingIsolation	partialast	literals	pending	-	No case-level literals assertion verified	index
+morpheme/literal_test.go	TestPrefixedCalls	partialast	literals	pending	-	No case-level literals assertion verified	index
+morpheme/literal_test.go	TestPrefixedCallsOwnFinalOperand	partialast	literals	pending	-	No case-level literals assertion verified	index
+morpheme/member_path_test.go	TestMemberWriteEquivalence	partialast	member-scope	pending	-	No case-level member scope assertion verified	index
+morpheme/member_path_test.go	TestMemberWriteCompleteness	partialast	member-scope	pending	-	No case-level member scope assertion verified	index
+morpheme/member_path_test.go	TestMemberWriteProvenance	partialast	member-scope	pending	-	No case-level member scope assertion verified	index
+morpheme/members_test.go	TestMemberTableIdentity	partialast	member-scope	pending	-	No case-level member scope assertion verified	index
+morpheme/members_test.go	TestMemberBytesBySplit	partialast	member-scope	pending	-	No case-level member scope assertion verified	index
+morpheme/members_test.go	TestMemberVisualConflictIsNotAnIdentity	partialast	member-scope	pending	-	No case-level member scope assertion verified	index
+morpheme/members_test.go	TestMemberKnownKindAndUnknownValue	partialast	member-scope	pending	-	No case-level member scope assertion verified	index
+morpheme/members_test.go	TestMemberCompleteBindingPreferredOverPartial	partialast	member-scope	pending	-	No case-level member scope assertion verified	index
+morpheme/method_test.go	TestMemberCallScope	partialast	member-scope	pending	-	No case-level member scope assertion verified	index
+morpheme/method_test.go	TestLiteralOptionBoundary	partialast	member-scope	pending	-	No case-level member scope assertion verified	index
+morpheme/method_test.go	TestConditionalApplication	partialast	member-scope	pending	-	No case-level member scope assertion verified	index
+morpheme/morpheme_test.go	TestLexicalAtomsNumericAndOverflowComparison	partialast	comparison	partial	decimal-width,decimal-truth,arithmetic	Dialect coercion and all widths remain	prior-anchor
+morpheme/morpheme_test.go	TestDialectCoercionNotConflatedAndIdentityVerified	partialast	streaming	pending	-	No case-level streaming assertion verified	index
+morpheme/morpheme_test.go	TestFirstClassBoundaryEvidenceAndTransportIsolation	partialast	source	partial	quote-origin,carry,operator-span	Other lexical events unverified	contract
+morpheme/morpheme_test.go	TestPhysicalChunkInvariance	partialast	streaming	partial	materialize,decimal-split,wide-match	Subset of split positions and productions	contract
+morpheme/morpheme_test.go	TestMultilingualWidecharControlAndZeroWidthHandling	payload	views	partial	view-mask,unicode-mask,unicode-facts,unicode-cost	UTF-8 and surrogates only, no script normalization	contract
+morpheme/morpheme_test.go	TestPartialASTFragmentsAndAntiDilutionTopKIslands	partialast	retention	related	child,group	No top-k ranking or eviction coverage	contract
+morpheme/morpheme_test.go	TestResourceBudgetOverflowNeverSilent	partialast	budgets	partial	overflow,json-budget	Other limit categories remain	prior-anchor
+morpheme/morpheme_test.go	TestDeclaredFieldOverflowParity	partialast	budgets	partial	overflow,carry,transform-limit	No complete historical parity oracle	prior-anchor
+morpheme/morpheme_test.go	TestStructuralIsomorphismVectorSimilarity	partialast	streaming	excluded	-	Vector similarity threshold excluded	index
+morpheme/morpheme_test.go	TestIdentifierRunsRespectBudgets	partialast	budgets	related	transform-limit,wide-match	Derived bytes and word width only, no identifier retention limit	contract
+morpheme/morpheme_test.go	TestBoundaryCounterScope	partialast	counters	partial	work,carry	Does not measure other consumers	contract
+morpheme/projection_test.go	TestProjectionContinuity	partialast	projection	pending	-	No case-level projection assertion verified	index
+morpheme/projection_test.go	TestProjectionBoundaries	partialast	projection	pending	-	No case-level projection assertion verified	index
+morpheme/projection_test.go	TestLiteralProjection	partialast	projection	pending	-	No case-level projection assertion verified	index
+morpheme/projection_test.go	TestFormattingBoundaries	partialast	projection	pending	-	No case-level projection assertion verified	index
+morpheme/projection_test.go	TestProjectionKeepsOperandOwnership	partialast	source	related	operator-span,head-args	Does not inspect final semantic attribution	contract
+morpheme/projection_test.go	TestProjectionCallInList	partialast	projection	pending	-	No case-level projection assertion verified	index
+morpheme/property_list_test.go	TestPropertyList	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/qualified_reference_test.go	TestCompleteReference	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/qualified_test.go	TestWholeWordApplication	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/qualified_test.go	TestWordApplicationHasNoLooseEdges	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/qualified_test.go	TestVersionedTail	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/quoted_operand_test.go	TestQuotedOperand	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/reference_test.go	TestCompleteEscapedBinding	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/relative_test.go	TestCompleteRelativePath	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/relative_test.go	TestNetworkFileTerms	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/root_test.go	TestCompleteRoot	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/root_test.go	TestCompleteRootCannotBorrow	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/rows_test.go	TestCompleteScalarRows	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/sequence_test.go	TestStatementSequenceOwnership	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/statement_tail_test.go	TestStatementTailScope	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/statement_tail_test.go	TestStatementTailRingWrap	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/tagged_test.go	TestTaggedCallableOwnership	partialast	references	pending	-	No case-level references assertion verified	index
+morpheme/transfer_test.go	TestTextTransferSingleField	partialast	transport	pending	-	No case-level transport assertion verified	index
+morpheme/transfer_test.go	TestTextTransferRejectsDamagedOrMixed	partialast	transport	pending	-	No case-level transport assertion verified	index
+morpheme/transfer_test.go	TestTextTransferBudget	partialast	transport	pending	-	No case-level transport assertion verified	index
+morpheme/transfer_test.go	TestTextTransferRadixComposition	partialast	transport	pending	-	No case-level transport assertion verified	index
+morpheme/transfer_test.go	TestTextTransferRadixBudget	partialast	transport	pending	-	No case-level transport assertion verified	index
+morpheme/transport_proof_test.go	TestDeclaredTransportOnly	partialast	transport	pending	-	No case-level transport assertion verified	index
+morpheme/words_test.go	TestArgumentList	partialast	arguments	partial	head-args,list-head	Complex separators and dialects still open	contract
+morpheme/words_test.go	TestArgumentListRejectsPartialEvidence	partialast	arguments	partial	list-eof,list-head	No complete argument syntax matrix	contract
+morpheme/words_test.go	TestAttachedArguments	partialast	arguments	partial	list-refs	Other attachment grammars remain	contract
+morpheme/words_test.go	TestTerminalAnnotation	partialast	arguments	pending	-	No case-level arguments assertion verified	index
+morpheme_counted_http_test.go	TestMorphemeCountedFields	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_counted_http_test.go	TestMorphemeCountedIsolation	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_counted_http_test.go	TestCountedReviewOwnership	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_counted_test.go	TestMorphemeCountedScope	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeCoreExcludesSketch	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemePayloadBinding	payload	call-binding	related	head-args,binding	No detector decision or legacy binding parity	contract
+morpheme_detection_test.go	TestMorphemeScalarNeedsFieldContext	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeIncompleteRequiresReview	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestDocumentPassTiePreservesWindowAcrossBackends	payload	semantic-structures	pending	-	No paired window retention trace across implementations	index
+morpheme_detection_test.go	TestDetachedProseQuoteDoesNotDonateAnOperand	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeExplanationsInvertCoreProjection	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestIslandCallRequiresEnclosingElement	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeFrozenEvidenceHead	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeRelationalBinding	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeProjectionConstants	payload	reduction	related	arithmetic,decimal-value	Projection to policy features remains	contract
+morpheme_detection_test.go	TestMorphemeBoundFilter	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeNestedProjectionOwnership	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeRelationTransportIndependence	payload	views	related	operator-gap,operator-span	No full relation verdict comparison	contract
+morpheme_detection_test.go	TestMorphemePresentationControl	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeStatementCallOwnership	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeQualifiedApplication	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeAttributeCorroboration	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeSequenceScope	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeNavigationRole	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeTransferNeedsIndependentGrammar	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeConditionalAdmission	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeDispatchBindings	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeGuardOnlyWithNestedConstant	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeQualifiedEdge	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeWholeScalars	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMeasuredOperandNeedsBoundSource	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestAttachedDispatchBindings	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestAttachedShapeRequiresBothSurveyEdges	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeQuotedOperandRoles	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestBoundStatementTailNeedsLinkedRoles	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMemberCallGateUsesSingleView	payload	call-binding	related	call-cost,binding	Different member grammars and indirect re-entry unobserved	prior-anchor
+morpheme_detection_test.go	TestMorphemeControlClauseOwnership	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeTransferIsNotAClassification	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeIndexedRewritePayload	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeAnnotatedOperation	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestEscapedRequestOperand	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeQuotedStatementOwner	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeGuardedApplicationRole	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeScalarAuthorityPayload	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeWholeFieldAdmission	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_detection_test.go	TestMorphemeTransferAdmissionUsesDeclaredView	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_envelope_test.go	TestMorphemeTextPartOwnership	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_envelope_test.go	TestMorphemeRecordLengthBinding	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_envelope_test.go	TestMorphemeClosedFormRecords	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_envelope_test.go	TestMorphemeTextHeaderRange	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_envelope_test.go	TestMorphemeClosedSectionOwnership	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeHTTPDeclaredSingleView	http.field	views	partial	framed-cost,view-cost,business,neighbor,neighbor-reuse	No runtime attribution outside declared streams	local-patch
+morpheme_field_test.go	TestMorphemeHTTPPrivateViewsInLiteralJSON	http.json	views	partial	json-escape,json-cost,json-expression,json-joined,json-number	Private detector consumers remain unobserved	prior-anchor
+morpheme_field_test.go	TestMorphemeHTTPFieldOffsets	http.field	source	partial	query-span,chunk-span,json-escape	Other containers and transformations pending	prior-anchor
+morpheme_field_test.go	TestMorphemeHTTPLongLocalBinding	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeHTTPTransportAndReview	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeEquivalentJSONControl	http.json	structure	partial	business,neighbor,neighbor-reuse,json-role	Benign reference only, no general decision parity	local-patch
+morpheme_field_test.go	TestMorphemeAblationsDoNotPromoteObservations	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeTraceMapsFoldedValuesIndependently	http.field	semantic-structures	pending	-	Folded header attribution unavailable at field-plan level	index
+morpheme_field_test.go	TestMorphemeControlBoundaryTransportParity	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestPartialParentKeepsCompleteChildExplanation	partialast	recovery	partial	child,group	No final explanation or rank oracle	prior-anchor
+morpheme_field_test.go	TestMorphemeProjectionFieldParity	http.field	projection	partial	http-depth,field-prefix,nesting	Not every structure, tier or ranking context	prior-anchor
+morpheme_field_test.go	TestMorphemeStatementCallHTTP	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeAdvisoryNeedsFieldContext	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeEmbeddedLabelScope	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeDocumentFieldScope	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeNavigationFields	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeTransferWireScope	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeDispatchFields	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeSettingHTTPIsolation	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeDetachedChoiceExplanation	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMeasuredOperandFields	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMeasuredOperandPlainBodyScope	http.body	structure	related	carrier-root,carrier-fold	Plain arithmetic only, no measured-operand verdict	contract
+morpheme_field_test.go	TestAttachedDispatchFields	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeHTTPTextRecordIsolation	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeControlClauseFields	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeRootNeedsOriginalBehavior	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeScalarFilterHTTP	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeIndexedRewriteHTTP	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeIndexContainerOwnership	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeMemberBindingsHTTP	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeEmbeddedMemberBindings	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeMemberVisualUncertainty	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeMemberRejectsSecondPercentLayer	http.field	views	related	view-mask	One-layer decoder only, no member-specific verdict	contract
+morpheme_field_test.go	TestMorphemeMessageAttribution	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestAnnotatedOperationFieldScope	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeFinalLiteralMark	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeLiteralPercentAdmission	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeLiteralPercentTrace	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeEscapedFormScope	http.form	isolation	partial	decoder-reset,chunk-decode	No final attribution or classifier comparison	contract
+morpheme_field_test.go	TestMorphemeAuthorityOwnership	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_field_test.go	TestMorphemeMethodConflictOwnership	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_generate_test.go	TestGenerateMorphemeModel	internal	generated-plan	excluded	-	Private implementation has no direct public test oracle here	index
+morpheme_integration_test.go	TestCrossInputModeStructuralConsistency	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_integration_test.go	TestHTTPMultiFieldTransportIsolationNoCrossFieldFalseConcat	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_integration_test.go	TestPureSingleFilenameDecollisionWithoutBlindTechDocBypass	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_interpolation_http_test.go	TestMorphemeInterpolationFieldEvidence	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_interpolation_http_test.go	TestBoundInterpolationRespectsResolution	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_interpolation_http_test.go	TestMemberApplicationNeedsContext	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_interpolation_test.go	TestMorphemeInterpolationRole	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_interpolation_test.go	TestMorphemeBoundInterpolationWitness	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_interpolation_test.go	TestInterpolationAdmissionAndOverflow	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_line_pair_http_test.go	TestMorphemeLinePairTransport	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_line_pair_test.go	TestMorphemeLinePairOwnership	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_manifest_test.go	TestMorphemeTextManifest	internal	generated-plan	excluded	-	Private implementation has no direct public test oracle here	index
+morpheme_manifest_test.go	TestMorphemeManifestProofIsClosed	internal	generated-plan	excluded	-	Private implementation has no direct public test oracle here	index
+morpheme_mapping_http_test.go	TestMorphemeMappingFieldScope	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_mapping_test.go	TestMorphemeMapping	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_mapping_test.go	TestMorphemeConditionalConfiguration	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_mapping_test.go	TestMorphemeFileDirectiveScope	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_member_http_test.go	TestMemberWriteFieldScope	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_member_http_test.go	TestMemberWriteProtectedReview	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_member_http_test.go	TestMemberPropertyList	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_member_test.go	TestMorphemeMemberWriteAuthority	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_member_test.go	TestMorphemeMemberPayloadResult	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_member_test.go	TestMemberWriteAdmissionScope	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_member_test.go	TestMorphemePropertyAuthority	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_navigation_http_test.go	TestMorphemeRouteFraming	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_navigation_test.go	TestMorphemeRouteOwnership	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_record_test.go	TestMorphemeScalarMemberProof	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_record_test.go	TestMorphemeMemberLabelsDecisions	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_record_test.go	TestMorphemeScopedSettings	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_record_test.go	TestMorphemeVersionedName	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_record_test.go	TestMorphemeRecordConflict	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_record_test.go	TestMorphemeMemberShapeInPayload	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_record_test.go	TestMorphemeRecordEscapesBySplit	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_relative_http_test.go	TestMorphemeRelativeOwnership	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_relative_http_test.go	TestMorphemeNetworkFileRole	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_relative_test.go	TestMorphemeRelativePath	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_relay_http_test.go	TestMorphemeRelayFieldOwnership	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_relay_test.go	TestMorphemeRelayEvidence	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_rows_test.go	TestMorphemeSingleRecordResolution	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_service_http_test.go	TestMorphemeServiceScope	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_service_http_test.go	TestServiceObservationNeedsSoleIntactField	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_settings_http_test.go	TestMorphemeSettingRoles	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_settings_http_test.go	TestMorphemeSettingValues	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_sidecar_test.go	TestMorphemeSidecarPreservesLegacyVectorsBitIdentical	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_sidecar_test.go	TestCompositeReducerRoutesComparison	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_sidecar_test.go	TestAuthorizedSidecarLearnerZeroLeakageAndRepresentations	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_stylesheet_http_test.go	TestMorphemeStylesheetCarriers	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_stylesheet_test.go	TestMorphemeStylesheetOwnership	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_tagged_http_test.go	TestMorphemeTaggedFieldOwnership	http.field	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_tagged_test.go	TestMorphemeTaggedCall	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_transport_test.go	TestMorphemeDeclaredExplanationScope	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_transport_test.go	TestMorphemeAttributeMarkerNeedsUse	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+morpheme_transport_test.go	TestMorphemeControlHypothesisIsolation	payload	semantic-structures	pending	-	No case-level semantic structures assertion verified	index
+nn_columns_test.go	TestNativeTreeColumnBounds	model	calculations	excluded	-	Requires learned state or inference outside parser tests	index
+nn_columns_test.go	TestNativePackedLexicalBits	model	calculations	excluded	-	Requires learned state or inference outside parser tests	index
+nn_fast_parity_test.go	TestCFastPureGoParity	model	calculations	excluded	-	Requires learned state or inference outside parser tests	index
+nn_fast_parity_test.go	TestDensePrototypeBounds	model	calculations	excluded	-	Requires learned state or inference outside parser tests	index
+nn_rows_test.go	TestHeadRowOrder	model	calculations	excluded	-	Requires learned state or inference outside parser tests	index
+nn_rows_test.go	TestSubCenterBlocks	model	calculations	excluded	-	Requires learned state or inference outside parser tests	index
+nn_rows_test.go	TestBatchRowsAndRepeatedVectorsAreLocal	model	calculations	excluded	-	Requires learned state or inference outside parser tests	index
+nn_tie_test.go	TestHeadTieParity	model	calculations	excluded	-	Requires learned state or inference outside parser tests	index
+nn_tie_test.go	TestHeadTieFallback	model	calculations	excluded	-	Requires learned state or inference outside parser tests	index
+nn_tie_test.go	TestHeadTieProjectsOnce	model	calculations	excluded	-	Requires learned state or inference outside parser tests	index
+nn_tie_test.go	TestLexicalProjectionWidths	model	calculations	excluded	-	Requires learned state or inference outside parser tests	index
+nn_tiles_amd64_test.go	TestTiledLexicalResidualBits	model	calculations	excluded	-	Requires learned state or inference outside parser tests	index
+p0_generalization_w1_test.go	TestW1SQLiGeneralizationsAndNegativeControls	decision	generalization	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+p0_generalization_w1_test.go	TestW1CMDiGeneralizationsAndTwoPassCaretContract	decision	generalization	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+p0_generalization_w1_test.go	TestW1XSSBrowserRuntimeDOMAndMarkupGeneralizations	decision	generalization	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+p0_generalization_w1_test.go	TestW1BusinessFPVerifiersAndRFCFramingControls	decision	generalization	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+payload_argument_test.go	TestArgumentAssignment	payload	assignment	partial	assignment,decimal-value	Only simple assignments and constant right sides	prior-anchor
+payload_argument_test.go	TestFileTransition	payload	binding	pending	-	No case-level binding assertion verified	index
+payload_binary_binding_test.go	TestBoundBinaryPrefix	payload	binding	pending	-	No case-level binding assertion verified	index
+payload_bound_test.go	TestReturnedPredicate	payload	scalar-boundary	pending	-	No case-level scalar boundary assertion verified	index
+payload_bound_test.go	TestBoundScalarGuards	payload	scalar-boundary	pending	-	No case-level scalar boundary assertion verified	index
+payload_bound_test.go	TestBoundScalarWitness	payload	scalar-boundary	pending	-	No case-level scalar boundary assertion verified	index
+payload_callback_test.go	TestBrowserCallbackBoundary	payload	ownership	pending	-	No case-level ownership assertion verified	index
+payload_caption_test.go	TestCaptionDisposition	payload	ownership	pending	-	No case-level ownership assertion verified	index
+payload_command_view_test.go	TestEncodedScalarLayers	payload	views	partial	view-mask,view-cost	Additional allowed layers untested	contract
+payload_command_view_test.go	TestEncodedCommandShape	payload	transformed-views	pending	-	No case-level transformed views assertion verified	index
+payload_command_view_test.go	TestEncodedScalarProof	payload	transformed-views	pending	-	No case-level transformed views assertion verified	index
+payload_command_view_test.go	TestEncodedScalarDocumentLayer	payload	transformed-views	pending	-	No case-level transformed views assertion verified	index
+payload_component_test.go	TestComponentPropertyRoles	payload	structure	pending	-	No case-level structure assertion verified	index
+payload_component_test.go	TestPassiveHeadingRequiresIndependentEvidenceCheck	payload	structure	pending	-	No case-level structure assertion verified	index
+payload_content_test.go	TestOpaquePayloadEvidence	payload	structure	pending	-	No case-level structure assertion verified	index
+payload_content_test.go	TestShortBinaryPayload	payload	structure	pending	-	No case-level structure assertion verified	index
+payload_content_test.go	TestOpaquePayloadGuard	payload	structure	pending	-	No case-level structure assertion verified	index
+payload_content_test.go	TestIndependentContentCues	payload	structure	pending	-	No case-level structure assertion verified	index
+payload_content_test.go	TestDocumentWitnessOffsets	payload	structure	pending	-	No case-level structure assertion verified	index
+payload_context_test.go	TestPayloadLiteralGuards	payload	selection	pending	-	No case-level selection assertion verified	index
+payload_context_test.go	TestPayloadDispositionBeforeRank	payload	selection	pending	-	No case-level selection assertion verified	index
+payload_context_test.go	TestPayloadContextAsset	payload	selection	pending	-	No case-level selection assertion verified	index
+payload_detect_test.go	TestDetectPayloadAccounting	payload	selection	pending	-	No case-level selection assertion verified	index
+payload_detect_test.go	TestQuotedBracketEventTagWitness	payload	selection	pending	-	No case-level selection assertion verified	index
+payload_directive_test.go	TestScopedDirective	payload	directives	pending	-	No case-level directives assertion verified	index
+payload_directive_test.go	TestDirectiveWorkerReuse	payload	directives	pending	-	No case-level directives assertion verified	index
+payload_directive_test.go	TestDirectiveScopeAndMentions	payload	directives	pending	-	No case-level directives assertion verified	index
+payload_display_boundary_test.go	TestDisplayLayoutRoles	payload	documents	pending	-	No case-level documents assertion verified	index
+payload_display_boundary_test.go	TestDelimitedRecordBoundaries	payload	documents	pending	-	No case-level documents assertion verified	index
+payload_display_boundary_test.go	TestPassiveHTMLFieldBoundaries	payload	documents	pending	-	No case-level documents assertion verified	index
+payload_display_boundary_test.go	TestPassiveDocumentAlternatives	payload	documents	pending	-	No case-level documents assertion verified	index
+payload_display_boundary_test.go	TestPassiveControlRoles	payload	documents	pending	-	No case-level documents assertion verified	index
+payload_display_boundary_test.go	TestPassiveProfileOwnership	payload	documents	pending	-	No case-level documents assertion verified	index
+payload_display_boundary_test.go	TestClosedPageDocumentBoundary	payload	documents	pending	-	No case-level documents assertion verified	index
+payload_document_reference_test.go	TestDocumentReferenceQueryOrder	payload	documents	pending	-	No case-level documents assertion verified	index
+payload_document_reference_test.go	TestDocumentReferenceRoles	payload	documents	pending	-	No case-level documents assertion verified	index
+payload_document_reference_test.go	TestDocumentReferencePreservesSeparateEvidence	payload	documents	pending	-	No case-level documents assertion verified	index
+payload_document_reference_test.go	TestDocumentFormatArguments	payload	documents	pending	-	No case-level documents assertion verified	index
+payload_document_reference_test.go	TestDocumentAnnotatedLiterals	payload	documents	pending	-	No case-level documents assertion verified	index
+payload_encoded_browser_test.go	TestShiftedBrowserDocument	payload	decoding	pending	-	No case-level decoding assertion verified	index
+payload_encoded_browser_test.go	TestFoldedEntityCall	payload	decoding	pending	-	No case-level decoding assertion verified	index
+payload_encoded_browser_test.go	TestEncodedBrowserDocument	payload	decoding	pending	-	No case-level decoding assertion verified	index
+payload_encoded_browser_test.go	TestFoldedBrowserActionOwnership	payload	decoding	pending	-	No case-level decoding assertion verified	index
+payload_encoded_word_test.go	TestEncodedWord	payload	decoding	pending	-	No case-level decoding assertion verified	index
+payload_expression_test.go	TestDataExpressionScope	payload	expressions	pending	-	No case-level expressions assertion verified	index
+payload_expression_test.go	TestIndexedMemberFilter	payload	expressions	pending	-	No case-level expressions assertion verified	index
+payload_file_record_test.go	TestCSVUnicodeCells	payload	records	pending	-	No case-level records assertion verified	index
+payload_file_record_test.go	TestFileRecordBounds	payload	records	pending	-	No case-level records assertion verified	index
+payload_hex_test.go	TestHexNibbleValueAndValidity	payload	decode	partial	nibbles,nibble-reset	Only low nibble decoding with a fixed high digit	contract
+payload_hex_test.go	TestHexScalarGateAlphabet	payload	alphabet	pending	-	No case-level alphabet assertion verified	index
+payload_hex_test.go	TestLocalEntropyFirstSeenOrder	payload	alphabet	pending	-	No case-level alphabet assertion verified	index
+payload_input_quality_test.go	TestCleanIdentifiersHaveNoURLOrAuthEvidence	payload	input-quality	pending	-	No case-level input quality assertion verified	index
+payload_input_quality_test.go	TestDecimalDNSLabelKeepsRedirectEvidence	payload	input-quality	pending	-	No case-level input quality assertion verified	index
+payload_input_quality_test.go	TestIPv6AuthorityUsesAddressScope	payload	input-quality	pending	-	No case-level input quality assertion verified	index
+payload_input_quality_test.go	TestCleanSegmentResetsReusedEncodingCounters	payload	workspace	related	carry,lane-reset	No private encoding counter reset trace	contract
+payload_input_quality_test.go	TestIdentifierPairGate	payload	input-quality	pending	-	No case-level input quality assertion verified	index
+payload_input_quality_test.go	TestFastCleanAlphaIdentBitIdentity	payload	input-quality	pending	-	No case-level input quality assertion verified	index
+payload_input_quality_test.go	TestHTTPDissectPathEmbeddedURLAndPooling	payload	input-quality	pending	-	Requires embedded target and pool reuse oracles	index
+payload_input_quality_test.go	TestHTTPAcceptNegotiation	payload	input-quality	pending	-	Separate media negotiation policy pending	index
+payload_interpretation_test.go	TestRankInterpretationParity	payload	selection	pending	-	No case-level selection assertion verified	index
+payload_interpretation_test.go	TestShortSegmentByteCoverage	payload	selection	pending	-	No case-level selection assertion verified	index
+payload_interpretation_test.go	TestLongSegmentByteCoverage	payload	selection	pending	-	No case-level selection assertion verified	index
+payload_interpretation_test.go	TestWholePayloadSelectionParity	payload	selection	pending	-	No case-level selection assertion verified	index
+payload_interpretation_test.go	TestRankModelGrid	payload	selection	excluded	-	Learned ranking excluded	index
+payload_interpretation_test.go	TestMultiSegmentRankStillExportsEveryView	payload	selection	pending	-	No case-level selection assertion verified	index
+payload_interruption_test.go	TestFieldInterruptionAcrossSegments	payload	segmentation	related	carry	Only field interruptions, not full segment composition	contract
+payload_interruption_test.go	TestFieldInterruptionRequiresBoundaries	payload	segmentation	related	carry,decimal-split	Field reset vs continuations only	contract
+payload_interruption_test.go	TestPaddedNumericField	payload	segmentation	pending	-	No case-level segmentation assertion verified	index
+payload_jwt_length_test.go	TestB64LengthFromMorphology	payload	lengths	pending	-	No case-level lengths assertion verified	index
+payload_layout_test.go	TestStructuredLiteralGuards	payload	structure	pending	-	No case-level structure assertion verified	index
+payload_layout_test.go	TestStructuredLiteralDetection	payload	structure	pending	-	No case-level structure assertion verified	index
+payload_layout_test.go	TestComparisonRequiresTypedOperands	partialast	comparison	partial	decimal-truth,decimal-width	Missing the complete typed operand matrix	contract
+payload_line_binding_test.go	TestEncodedLineRoles	payload	binding	pending	-	No case-level binding assertion verified	index
+payload_line_binding_test.go	TestEncodedLineCallRequiresBothSides	payload	binding	pending	-	No case-level binding assertion verified	index
+payload_link_test.go	TestLinkMemberContext	payload	binding	pending	-	No case-level binding assertion verified	index
+payload_link_test.go	TestLinkSourceInterval	payload	binding	pending	-	No case-level binding assertion verified	index
+payload_literal_test.go	TestStaticContent	payload	literals	pending	-	No case-level literals assertion verified	index
+payload_literal_test.go	TestQuantityPrefixLengthAndCase	payload	literals	pending	-	No case-level literals assertion verified	index
+payload_literal_test.go	TestLiteralAndHeaderTrackIsolation	http.header	isolation	related	media-branch,media-reset	Header and body only, remaining track declarations unknown	contract
+payload_measure_test.go	TestComputedProjection	payload	arithmetic	related	standalone,arithmetic,operator-gap	No complete feature projection oracle	contract
+payload_measure_test.go	TestEscapedMeasurementEvidence	payload	arithmetic	pending	-	No case-level arithmetic assertion verified	index
+payload_measure_test.go	TestColumnTransform	payload	arithmetic	pending	-	No case-level arithmetic assertion verified	index
+payload_measure_test.go	TestClosedDataCall	partialast	arguments	related	head-args,child	No verdict for data-call roles	contract
+payload_passive_format_test.go	TestPassiveFormatRequiresFullRecord	payload	syntax	pending	-	No case-level syntax assertion verified	index
+payload_primitives_test.go	TestActiveChainMaskTracks	payload	syntax	pending	-	No case-level syntax assertion verified	index
+payload_projection_literal_test.go	TestEscapedProjection	payload	source	related	quote-origin,operator-span	Full projection eligibility pending	contract
+payload_projection_literal_test.go	TestProjectionBoundaries	payload	projection	pending	-	No case-level projection assertion verified	index
+payload_projection_test.go	TestPackedSpectrumAgainstSignedRows	payload	projection	pending	-	No case-level projection assertion verified	index
+payload_projection_test.go	TestScalarAndStreamingSketchBits	payload	projection	related	lane-parity,batch	No direct streaming sketch buffer access	prior-anchor
+payload_projection_test.go	TestScalarProjectionBits	payload	projection	partial	lane-parity,scalar-bits	No private packed spectrum oracle	prior-anchor
+payload_projection_test.go	TestEntropyMaskedAtCountBoundaries	payload	histogram	partial	histogram,lane-reset	No direct feature-mask toggle	contract
+payload_projection_test.go	TestRawHistogramEntropyUsesCompleteSpan	payload	histogram	partial	histogram,entropy	Analytic counts through bounded synthetic lengths only	prior-anchor
+payload_prose_test.go	TestPayloadInlineReference	payload	text-layout	pending	-	No case-level text layout assertion verified	index
+payload_rank_test.go	TestPayloadRankFormat	payload	ranking	pending	-	No case-level ranking assertion verified	index
+payload_rank_test.go	TestPayloadRankSinglePassParity	payload	ranking	pending	-	No case-level ranking assertion verified	index
+payload_rank_test.go	TestPayloadRankRetainedWinners	payload	ranking	pending	-	No case-level ranking assertion verified	index
+payload_rank_test.go	TestPayloadRankConcurrent	payload	ranking	pending	-	No case-level ranking assertion verified	index
+payload_relation_test.go	TestOperandPlacement	payload	operand-roles	pending	-	No case-level operand roles assertion verified	index
+payload_relation_test.go	TestOperandDetection	payload	operand-roles	pending	-	No case-level operand roles assertion verified	index
+payload_repeats_test.go	TestDocumentPredictions	payload	repetition	excluded	-	Document prediction excluded	index
+payload_repeats_test.go	TestDocumentPredictionContext	payload	repetition	excluded	-	Document context inference excluded	index
+payload_repeats_test.go	TestDocumentPredictionObservers	payload	repetition	excluded	-	Model observer lifecycle excluded	index
+payload_representation_test.go	TestPayloadTypeDisplay	payload	representation	pending	-	No case-level representation assertion verified	index
+payload_result_flow_test.go	TestResultFlowScopes	payload	result	pending	-	No case-level result assertion verified	index
+payload_result_flow_test.go	TestResultFlowArgument	payload	result	pending	-	No case-level result assertion verified	index
+payload_roles_test.go	TestPayloadRankRoleSchema	payload	ranking	pending	-	No case-level ranking assertion verified	index
+payload_roles_test.go	TestPayloadRankReplicaVotes	payload	ranking	pending	-	No case-level ranking assertion verified	index
+payload_roles_test.go	TestPayloadRankRolesSinglePass	payload	ranking	pending	-	No case-level ranking assertion verified	index
+payload_scalar_literals_test.go	TestLiteralSetStreamingParity	payload	dictionary	partial	wide-match,word-class,word-cost,word-union	Historical literal sets not loaded	prior-anchor
+payload_scalar_literals_test.go	TestLiteralSetTerminalParity	payload	dictionary	partial	word-eof,pending,wide-origin,word-overlap	Non-word terminals pending	prior-anchor
+payload_scalar_literals_test.go	TestScalarRecordFactsAndFallback	payload	dictionary	pending	-	No case-level dictionary assertion verified	index
+payload_scalar_literals_test.go	TestPlainListPreservesConflicts	payload	dictionary	pending	-	No case-level dictionary assertion verified	index
+payload_scalar_literals_test.go	TestSharedJSONStructure	http.json	structure	related	json-owner,json-cost,json-number	No proof of joint use by all old consumers	contract
+payload_scalar_literals_test.go	TestFilenameExtensionUsesLocalSpelling	payload	dictionary	pending	-	No case-level dictionary assertion verified	index
+payload_scalar_proof_test.go	TestFoldedScalarRoles	payload	scalar-proof	pending	-	No case-level scalar proof assertion verified	index
+payload_scalar_proof_test.go	TestScriptResourceOwnership	payload	scalar-proof	pending	-	No case-level scalar proof assertion verified	index
+payload_scalar_proof_test.go	TestScalarDecodeMaskFollowsEmittedBytes	payload	decode	partial	view-mask,quote-origin,nibbles	Other transform alphabets remain	prior-anchor
+payload_scanned_scalar_test.go	TestScalarClampMatchesFeatureBits	payload	scalar-proof	pending	-	No case-level scalar proof assertion verified	index
+payload_scanned_scalar_test.go	TestScannedScalarSignals	payload	scalar-proof	pending	-	No case-level scalar proof assertion verified	index
+payload_semantic_rank_test.go	TestSemanticRankFormat	payload	ranking	pending	-	No case-level ranking assertion verified	index
+payload_semantic_rank_test.go	TestSemanticRankCompatibility	payload	ranking	pending	-	No case-level ranking assertion verified	index
+payload_semantic_rank_test.go	TestSemanticGuards	payload	ranking	pending	-	No case-level ranking assertion verified	index
+payload_semantic_rank_test.go	TestSemanticJointProjection	payload	ranking	pending	-	No case-level ranking assertion verified	index
+payload_template_binding_test.go	TestPayloadTemplateVariable	payload	template	pending	-	No case-level template assertion verified	index
+payload_template_callback_test.go	TestTemplateCallbackBinding	payload	template	pending	-	No case-level template assertion verified	index
+payload_template_display_test.go	TestPayloadTemplateDisplay	payload	template	pending	-	No case-level template assertion verified	index
+payload_view_rank_test.go	TestPayloadViewFormat	payload	views	pending	-	No case-level views assertion verified	index
+payload_view_rank_test.go	TestInterpretationAlternatives	payload	views	pending	-	No case-level views assertion verified	index
+payload_view_rank_test.go	TestPayloadViewRanking	payload	views	pending	-	No case-level views assertion verified	index
+payload_view_rank_test.go	TestPayloadViewDisagreement	payload	views	pending	-	No case-level views assertion verified	index
+payload_view_rank_test.go	TestPayloadViewCombination	payload	views	pending	-	No case-level views assertion verified	index
+payload_worker_test.go	TestPayloadWorkerLifecycle	payload	worker	pending	-	No case-level worker assertion verified	index
+payload_worker_test.go	TestPayloadWorkerConcurrentModels	payload	worker	excluded	-	Worker changes involve learned model state	index
+position_training_test.go	TestPayloadPositionObservations	model	learning	excluded	-	Requires learned state or inference outside parser tests	index
+position_training_test.go	TestHTTPPositionObservations	model	learning	excluded	-	Requires learned state or inference outside parser tests	index
+prediction_output_test.go	TestPredictionNumberFormat	model	learning	excluded	-	Requires learned state or inference outside parser tests	index
+prediction_output_test.go	TestExplanationResultOwnership	model	learning	excluded	-	Requires learned state or inference outside parser tests	index
+prototype_columns_test.go	TestPrototypeColumnOrder	model	learning	excluded	-	Requires learned state or inference outside parser tests	index
+rank_tree_test.go	TestRankOrderedKeys	model	learning	excluded	-	Requires learned state or inference outside parser tests	index
+rank_tree_test.go	TestRankExpressionBlocks	model	learning	excluded	-	Requires learned state or inference outside parser tests	index
+rank_tree_test.go	TestRankTreeBlocks	model	learning	excluded	-	Requires learned state or inference outside parser tests	index
+rules_browser_component_test.go	TestComponentBinding	rules	markup	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_browser_execution_test.go	TestBrowserExecutionScope	rules	markup	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_browser_frame_test.go	TestBrowserFrameOwnership	rules	markup	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_browser_markup_test.go	TestBrowserAttributeOwnership	rules	markup	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_browser_markup_test.go	TestActiveDocumentOwnership	rules	markup	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_browser_region_test.go	TestMarkupRegionBoundaries	rules	markup	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_browser_region_test.go	TestDocumentMarkupRange	rules	markup	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_browser_region_test.go	TestMarkupRegionTemplateScope	rules	markup	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_browser_runtime_test.go	TestBrowserRuntimeRoles	rules	markup	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_browser_script_test.go	TestBrowserExpressionBinding	rules	markup	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_browser_script_test.go	TestBrowserSingleBinding	rules	markup	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_browser_script_test.go	TestBrowserCallbackScope	rules	markup	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_browser_state_test.go	TestBrowserEffectOwnership	rules	markup	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_descriptor_test.go	TestDescriptorLiteral	rules	descriptor	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_descriptor_test.go	TestDescriptorDeclarationBoundaries	rules	descriptor	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_destination_test.go	TestDestinationEndpointScope	rules	descriptor	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_destination_test.go	TestServiceAuthorityEvidence	rules	descriptor	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_destination_test.go	TestConcealedEndpointBoundaries	rules	descriptor	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_directory_filter_test.go	TestClosedDirectorySearch	rules	record	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_directory_filter_test.go	TestDirectoryTransitionScope	rules	record	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_entity_record_test.go	TestEntityRecordShape	rules	record	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_header_transition_test.go	TestHeaderTransitionScalar	rules	header	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_header_transition_test.go	TestHeaderTransitionMasksAgreeWithPrivateViews	rules	header	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_header_transition_test.go	TestEncodedBreakView	rules	header	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_header_transition_test.go	TestEncodedLineFactsPerView	rules	header	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_hpp_record_test.go	TestHPPAuthTamperAndSmugglingProofs	rules	parameters	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_hpp_record_test.go	TestHPPRecordFacts	rules	parameters	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_hpp_record_test.go	TestHPPDistinctBaseValues	rules	parameters	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_hpp_record_test.go	TestEncodingEvidencePriority	http.field	source	partial	business,neighbor,neighbor-reuse	Benign patch only, no policy priority matrix	local-patch
+rules_hpp_record_test.go	TestOrdinaryWireFramingAndPaths	http.target	framing	partial	business,neighbor,neighbor-reuse,target,message-end	Benign path and framing subset	local-patch
+rules_indexed_references_test.go	TestIndexedReferenceScope	rules	references	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_indexed_references_test.go	TestIndexedReferenceDetection	rules	references	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_inline_tag_test.go	TestInlineTagAttributeBounds	rules	references	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_applied_test.go	TestAppliedLauncherBoundaries	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_applied_test.go	TestExecutionOptions	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_assembly_test.go	TestEnvironmentWordAssembly	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_assembly_test.go	TestNativeWordAssembly	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_bound_test.go	TestBoundLaunchScope	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_bound_test.go	TestTransferLaunchScope	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_boundary_test.go	TestCommandBoundaryProof	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_boundary_test.go	TestGlyphExpansionStaysInWord	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_call_test.go	TestLaunchArgumentOwnership	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_call_test.go	TestLaunchActionArguments	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_channel_test.go	TestTransferRolesAtRecordBoundaries	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_channel_test.go	TestBoundRecordReceiver	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_channel_test.go	TestLinkTargetSubstitutionScope	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_composition_test.go	TestLinkedCommandRoles	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_composition_test.go	TestVariableSeparatorBinding	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_directive_test.go	TestInstructionScope	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_directive_test.go	TestDirectiveTransfers	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_embedded_test.go	TestEmbeddedOperationBoundaries	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_expression_test.go	TestNativeExpressionOwnership	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_expression_test.go	TestNativeTransferBinding	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_native_test.go	TestNativeLaunchBoundaries	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_native_test.go	TestNativeFileOwnership	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_network_test.go	TestLaunchNetworkRoles	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_network_test.go	TestOutputOperandBoundaries	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_network_test.go	TestLaunchOptionTrackCompleteness	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_network_test.go	TestPlainURLLayerExclusions	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_operand_test.go	TestCallOperandRoles	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_pair_test.go	TestLaunchPairedOperations	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_pair_test.go	TestLaunchClientOptions	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_posix_test.go	TestOptionOwnership	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_posix_test.go	TestLaunchEnvironmentOwnership	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_posix_test.go	TestLaunchOptionConsumers	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_resource_test.go	TestLaunchResourceRoles	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_tail_test.go	TestInterruptedOperationRoles	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_tail_test.go	TestBoundedNativeNames	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_test.go	TestLaunchTrackBoundaries	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_test.go	TestLaunchPayloadWitness	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_test.go	TestPlainDocumentBoundaries	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_test.go	TestShellOperandIsolation	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_variable_test.go	TestNativeBindingRoles	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_launch_variable_test.go	TestNativeArgumentBoundaries	rules	command	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_navigation_test.go	TestNavigationRoleAndSeparators	rules	paths	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_navigation_test.go	TestNavigationDelegation	rules	paths	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_navigation_test.go	TestNavigationHostAndServiceBoundary	rules	paths	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_path_test.go	TestPrivateDirectoryEvidence	rules	paths	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_query_filter_test.go	TestQueryOperatorOwnsOperand	rules	paths	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_query_filter_test.go	TestNoSQLFormalGrammarExtensions	rules	paths	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_request_record_test.go	TestRequestRecordRanges	rules	paths	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_request_record_test.go	TestRequestRecordIsolation	rules	paths	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_request_record_test.go	TestNestedRequestValueOwnership	rules	paths	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_request_record_test.go	TestRecordPredicateMemberRange	rules	paths	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_resource_path_test.go	TestResourcePathFormalGrammars	rules	paths	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_scalar_relations_test.go	TestScalarRelationAnchors	rules	relations	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_script_element_test.go	TestScriptElementSuffix	rules	relations	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_script_element_test.go	TestScriptElementExclusions	rules	relations	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_sql_continuation_test.go	TestSQLContinuationRoles	rules	statements	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_sql_continuation_test.go	TestSQLDocumentPredicates	rules	statements	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_sql_continuation_test.go	TestSQLSeparatedKeywords	rules	statements	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_sql_interruption_test.go	TestSQLClauseOperandRoles	rules	statements	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_sql_interruption_test.go	TestInterruptedClauseProjection	rules	statements	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_sql_interruption_test.go	TestSQLClauseEntry	rules	statements	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_sql_interruption_test.go	TestInterruptedIntegerRelations	rules	statements	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_sql_subquery_test.go	TestScalarSubqueryEvidence	rules	statements	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_sql_subquery_test.go	TestScalarSubqueryBoundaries	rules	statements	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_structured_argument_test.go	TestStructuredArgumentScope	rules	structured-values	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_structured_argument_test.go	TestStructuredWorkloadEdges	rules	structured-values	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_structured_argument_test.go	TestRecordValueOwnership	rules	structured-values	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_structured_argument_test.go	TestSchemaCombinatorCounts	rules	structured-values	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_template_context_test.go	TestLiteralDisplayGrammar	rules	structured-values	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_template_scalar_test.go	TestTemplateScalarProduct	rules	structured-values	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_template_scalar_test.go	TestTemplateRuntimeBinding	rules	structured-values	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_template_scalar_test.go	TestTemplateCallReceiver	rules	structured-values	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_template_scalar_test.go	TestNamedTemplateRenderIsNotAnInvocationProof	rules	structured-values	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_uri_ssrf_test.go	TestRedirectBindingLookahead	rules	network	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_uri_ssrf_test.go	TestRedirectTrimAndBounds	rules	network	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_uri_ssrf_test.go	TestAuthorityBoundariesAcrossTracks	rules	network	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_uri_ssrf_test.go	TestRedirectTrackSymbols	rules	network	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_webshell_upload_test.go	TestWebShellAndFileUploadAllModes	rules	network	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_webshell_upload_test.go	TestUploadPathMaskMatchesExactAlphabet	rules	network	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_webshell_upload_test.go	TestRuntimeTokensPreserveLeftBoundary	rules	network	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_webshell_upload_test.go	TestTrackLiteralRequiresEveryFoldedByte	rules	network	excluded	-	Decision rules need independent policy or domain fixtures	index
+rules_webshell_upload_test.go	TestHTTPUploadHandlerPathIsNotAnUploadedFilename	http.multipart	part-scope	partial	business,neighbor,neighbor-reuse,multipart	Only benign upload naming controls	local-patch
+rules_webshell_upload_test.go	TestSmallArchiveManyLocalHeaders	rules	network	excluded	-	Decision rules need independent policy or domain fixtures	index
+secvec_test.go	TestExplainableDimensions	vector	explanation	partial	dimensions	No full plain-language semantic verification	prior-anchor
+secvec_test.go	TestDimensionDocSync	public	compatibility	excluded	-	Documentation traversal outside the local test package	index
+secvec_test.go	TestMatryoshkaPrefixIdentityAndSQ8	vector	prefix	partial	quantize,quant-prefix,prefix,batch	Further score and ranking stability unverified	prior-anchor
+secvec_test.go	TestUnseenPayloadClassification	public	compatibility	excluded	-	Classification excluded	index
+secvec_test.go	TestModelTrainExportReloadAndIncremental	public	compatibility	excluded	-	Training and exports excluded	index
+secvec_test.go	TestModelV1BackwardCompatAndDynamicUpDownGrade	public	compatibility	excluded	-	Model upgrades excluded	index
+secvec_test.go	TestSerialChainContextSuppressionAndWireThreats	public	compatibility	pending	-	No case-level compatibility assertion verified	index
+secvec_test.go	TestMinifiedJSCodeArticlesAndWAFNDRAttackerAttribution	public	compatibility	pending	-	No case-level compatibility assertion verified	index
+secvec_test.go	TestHoldoutBenchmarkQualityGates	public	compatibility	excluded	-	Holdout and quality gates excluded	index
+secvec_test.go	TestClusteringAutoTagAndPromote	public	compatibility	excluded	-	Learned cluster state excluded	index
+secvec_test.go	TestLongDocumentGenreAndNeedleLocalization	public	compatibility	pending	-	No case-level compatibility assertion verified	index
+secvec_test.go	TestHTTPWorkspaceReuse	http	workspace	partial	ws-reuse,headers,trace-reset,reply-reset	Parallel workspaces and detector paths not rerun	prior-anchor
+secvec_test.go	TestHardenedEvasionsSmugglingHTTPQuotasAndBoundedDoS	public	compatibility	pending	-	No case-level compatibility assertion verified	index
+secvec_test.go	TestTaxonomyChineseCWEAndOnDemandATTACK	public	compatibility	excluded	-	Taxonomy documentation outside this package	index
+secvec_test.go	TestPredictFast2xBatch	public	compatibility	excluded	-	Prediction batches excluded	index
+secvec_test.go	TestStreamingTopNAndBombSelfDetection	public	compatibility	pending	-	No case-level compatibility assertion verified	index
+secvec_test.go	TestEdgeGuardAntiDDoSQuarantineAndCooldown	public	compatibility	pending	-	No case-level compatibility assertion verified	index
+secvec_test.go	TestBenignRegexAndTextBlockClassificationAndAntiSmuggling	public	compatibility	pending	-	No case-level compatibility assertion verified	index
+secvec_test.go	TestAuditV024URLSSRFSeparationHTTPAndAntiSmuggling	public	compatibility	pending	-	No case-level compatibility assertion verified	index
+secvec_test.go	TestV025WhiteBoxDimsAdaptiveCentroidsAndWAFBypassHardening	public	compatibility	pending	-	No case-level compatibility assertion verified	index
+secvec_test.go	TestV025V3CrawlerReconOpenSetAndAudit	public	compatibility	pending	-	No case-level compatibility assertion verified	index
+secvec_test.go	TestV028ModernExploitPrimitivesAndJSONLDGuard	public	compatibility	pending	-	No case-level compatibility assertion verified	index
+secvec_test.go	TestV0210WCPFalsePositiveAndLog4ShellRegressionGuards	public	compatibility	excluded	-	Formal regression inputs excluded	index
+secvec_test.go	TestV0211LiveSoakDissectorAndPayloadRegressionGuards	public	compatibility	excluded	-	Live and soak fixtures excluded	index
+semantic_projection_test.go	TestSemanticProjectionCoordinates	vector	projection	pending	-	No case-level projection assertion verified	index
+semantic_projection_test.go	TestSemanticResultDetached	vector	projection	pending	-	No case-level projection assertion verified	index
+semantic_projection_test.go	TestSemanticBlockDemand	vector	projection	pending	-	No case-level projection assertion verified	index
+single_pass_gate_test.go	TestZeroImperativeStringRescans	internal	single-pass	related	framed-cost,work,word-cost	Explicit stream counts only, no whole dependency or rescan audit	prior-anchor
+single_pass_gate_test.go	TestFourteenBacktickMarkdownFenceSingleToggle	internal	single-pass	excluded	-	Private implementation has no direct public test oracle here	index
+single_pass_gate_test.go	TestRelativeReferenceGuard	internal	single-pass	excluded	-	Private implementation has no direct public test oracle here	index
+spherical_go_test.go	TestGoSphereExactClassMaxima	model	numerical	excluded	-	Requires learned state or inference outside parser tests	index
+spherical_go_test.go	TestGoSphereRejectsIndistinguishableTiles	model	numerical	excluded	-	Requires learned state or inference outside parser tests	index
+sql_glyph_test.go	TestNumericPredicateProjectionAcrossScripts	partialast	typed-expressions	pending	-	No case-level typed expressions assertion verified	index
+sql_glyph_test.go	TestSQLGlyphIsolation	partialast	typed-expressions	pending	-	No case-level typed expressions assertion verified	index
+sql_numeric_test.go	TestNumericSQLScalar	partialast	typed-expressions	pending	-	No case-level typed expressions assertion verified	index
+sql_numeric_test.go	TestNumericSQLSource	partialast	typed-expressions	pending	-	No case-level typed expressions assertion verified	index
+sql_numeric_test.go	TestNumericSQLDigitAndSpacingParity	partialast	typed-expressions	pending	-	No case-level typed expressions assertion verified	index
+sql_numeric_test.go	TestNumericComparisonProjection	partialast	comparison	related	decimal-truth,arithmetic	Numeric truth only, no dialect-specific projection	contract
+sql_numeric_test.go	TestNumericSQLCascade	partialast	typed-expressions	pending	-	No case-level typed expressions assertion verified	index
+sql_numeric_test.go	TestNumericSQLWitnessGuards	partialast	typed-expressions	pending	-	No case-level typed expressions assertion verified	index
+sql_numeric_test.go	TestNumericSQLScoringView	partialast	typed-expressions	pending	-	No case-level typed expressions assertion verified	index
+sql_numeric_test.go	TestScalarSQLTokenGaps	partialast	source	related	operator-gap,operator-span	Arithmetic operators only, no dialect grammar	contract
+sql_record_test.go	TestClosedSQLRecords	partialast	typed-expressions	pending	-	No case-level typed expressions assertion verified	index
+sql_scalar_boundary_test.go	TestSQLFragmentIsolation	partialast	typed-expressions	pending	-	No case-level typed expressions assertion verified	index
+sql_scalar_boundary_test.go	TestSQLSyntaxFoldBounds	partialast	typed-expressions	pending	-	No case-level typed expressions assertion verified	index
+sql_scalar_boundary_test.go	TestSQLInterruptedStatement	partialast	typed-expressions	pending	-	No case-level typed expressions assertion verified	index
+structural_field_test.go	TestFieldProjection	vector	projection	partial	field-prefix,http-depth	Other field roles and tiers remain	contract
+structural_field_test.go	TestFieldHistogramProjection	vector	histogram	partial	field-entropy,histogram,field-prefix	Only form and payload counts at tested widths	contract
+structural_field_test.go	TestFieldProjectionCoverage	vector	structure	pending	-	No case-level structure assertion verified	index
+structural_footprint_test.go	TestFootprintProjection	vector	structure	pending	-	No case-level structure assertion verified	index
+structural_footprint_test.go	TestMappedFootprintAvailability	vector	structure	pending	-	No case-level structure assertion verified	index
+structural_footprint_test.go	TestFootprintMass	vector	structure	pending	-	No case-level structure assertion verified	index
+structural_html_test.go	TestHTMLAttributeProjection	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_inner_test.go	TestInnerProjection	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_inner_test.go	TestInnerSeparateSources	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_inner_test.go	TestInnerLimits	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_interpretation_test.go	TestInterpretationSchema	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_interpretation_test.go	TestInterpretationPayload	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_interpretation_test.go	TestInterpretationLimits	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_markup_test.go	TestMarkupVector	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_markup_test.go	TestMarkupStatusAndDistance	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_resource_test.go	TestResourceProjection	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_resource_test.go	TestResourceCapsAndConditioning	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_script_test.go	TestScriptProjection	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_script_test.go	TestScriptViews	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_sequence_test.go	TestSequenceProjection	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_sequence_test.go	TestSequenceDistance	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_sql_roles_test.go	TestSQLRoleVector	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_sql_roles_test.go	TestSQLRolesOmissions	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_sql_test.go	TestSQLRelationProjection	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_sql_test.go	TestSQLFlowProjection	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_sql_test.go	TestSQLComparisonProjection	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_sql_test.go	TestSQLComparisonCoverage	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_sql_test.go	TestSQLFlowCoverage	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_sql_truth_test.go	TestNumericLiteralTruth	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_vector_test.go	TestStructureEvidenceOrigins	partialast	source	partial	child,operator-span,json-escape	No aggregated document explanation	contract
+structural_vector_test.go	TestStructureJoinedBase64	partialast	structure	pending	-	No case-level structure assertion verified	index
+structural_vector_test.go	TestStructuralVectorCompatibility	vector	structure	partial	nesting,http-depth	No complete higher-tier structural comparison	contract
+structural_vector_test.go	TestRequestProjectionTracks	http.field	projection	partial	field-loc,http-depth	Only a subset of projected field roles	contract
+structural_vector_test.go	TestPayloadStructureStages	payload	structure	related	arithmetic,materialize,nesting	No end-to-end policy attribution	contract
+taxonomy_verification_test.go	TestEmbeddedClassTacticsAndFollowupEvidence	decision	taxonomy	excluded	-	Decision rules need independent policy or domain fixtures	index
+telemetry/window_test.go	TestScope	telemetry	aggregation	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+telemetry/window_test.go	TestObserve	telemetry	aggregation	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+telemetry/window_test.go	TestBound	telemetry	aggregation	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+telemetry/window_test.go	TestInconsistent	telemetry	aggregation	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+telemetry/window_test.go	TestWorkerFailures	telemetry	aggregation	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+telemetry/window_test.go	TestDirectiveTelemetry	telemetry	aggregation	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+telemetry/window_test.go	TestBulkBusyTelemetry	telemetry	aggregation	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+tools/secvec-bench/coraza/main_test.go	TestFramedInput	cli	bench	excluded	-	Command-line drivers and benchmark programs are excluded	index
+tools/secvec-bench/coraza/main_test.go	TestReferenceClasses	cli	bench	excluded	-	Command-line drivers and benchmark programs are excluded	index
+tools/secvec-bench/coraza/main_test.go	TestOneMessage	cli	bench	excluded	-	Command-line drivers and benchmark programs are excluded	index
+tools/secvec-bench/coraza/main_test.go	TestBenchmarkOutput	cli	bench	excluded	-	Command-line drivers and benchmark programs are excluded	index
+triage/triage_test.go	TestFullChainObservabilityAndFiveWayRootCause	triage	diagnostics	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+triage/triage_test.go	TestAutoContrastiveRetrievalAndStrictTrainHoldoutIsolation	triage	diagnostics	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+triage/triage_test.go	TestCrossFamilyRootCauseClusteringAndMedoidSelection	triage	diagnostics	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+triage/triage_test.go	TestCompletenessProfileOverflowTruncationAndHTTPIsolation	triage	diagnostics	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+triage/triage_test.go	TestIncrementalReplaySnapshotAndRegressionGate	triage	diagnostics	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+triage/triage_test.go	TestQuantitativeToolValidationBenchmark	triage	diagnostics	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+triage/triage_test.go	TestReplayRejectsPartialOrChangedInputs	triage	diagnostics	excluded	-	Non-parser tooling, evaluation or telemetry is excluded	index
+triage/triage_test.go	TestHTTPExplanationOnlyUsesSelectedParameter	triage	selection	related	occurrence,selection	No assertion on the final explanation's selected source	prior-anchor

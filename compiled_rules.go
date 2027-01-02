@@ -2,12 +2,13 @@ package secvec
 
 import (
 	"fmt"
-	"regexp/syntax"
-	"strings"
 	"sync"
 
 	"github.com/yaklang/minirehs"
+
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // 12 First-Order Syntactic Operator Categories for 2nd-order Bigram[12][12] transition analysis.
@@ -86,6 +87,13 @@ type payloadChainIDs struct {
 }
 
 type payloadFlagIDs struct {
+	multipartSpan     ragel.FlagID
+	encodedLead       ragel.FlagID
+	encodedEdge       ragel.FlagID
+	tupleLead         ragel.FlagID
+	xmlFQCN           ragel.FlagID
+	authRiskLead      ragel.FlagID
+	hexMagicLead      ragel.FlagID
 	clockMember       ragel.FlagID
 	quantityLabel     ragel.FlagID
 	indexedRef        ragel.FlagID
@@ -135,6 +143,9 @@ type payloadFlagIDs struct {
 	classicalExpr       ragel.FlagID
 	classicalObject     ragel.FlagID
 	classicalMarkup     ragel.FlagID
+	jwtHeadLead         ragel.FlagID
+	privatePathEtcW2    ragel.FlagID
+	binHeadLead         ragel.FlagID
 	httpExecutable      ragel.FlagID
 	logEscapedSpace     ragel.FlagID
 	w3cDTD              ragel.FlagID
@@ -294,6 +305,64 @@ type payloadFlagIDs struct {
 	trailingAmpID           ragel.FlagID
 	exactBareIDCmd          ragel.FlagID
 	trailingBareShellCmd    ragel.FlagID
+	shortShellTailCand      ragel.FlagID
+	joinedKeyword           ragel.FlagID
+	sqlQuotedNameSOI        ragel.FlagID
+	escapedComparison       ragel.FlagID
+	docBenignClosedTag      ragel.FlagID
+	docBenignHTMLContainer  ragel.FlagID
+	scalarProofHit          ragel.FlagID
+	inertXMLDoc             ragel.FlagID
+	inertHTMLDoc            ragel.FlagID
+	inertHTMLExact          ragel.FlagID
+	inertHTMLSplitTail      ragel.FlagID
+	inertLineDoc            ragel.FlagID
+	closedSearch            ragel.FlagID
+	recordTextBenign        ragel.FlagID
+	recordLogBenign         ragel.FlagID
+	recordLabelBenign       ragel.FlagID
+	pathSensitiveWire       ragel.FlagID
+	settingNameINI          ragel.FlagID
+	settingNameConfig       ragel.FlagID
+	settingBodyINI          ragel.FlagID
+	settingBodyConfig       ragel.FlagID
+	ssTrigSettings          ragel.FlagID
+	inertLinkDec            ragel.FlagID
+	exactInertLinkDec       ragel.FlagID
+	chatDelimCoveredDoc     ragel.FlagID
+	chatDelimCoveredCode    ragel.FlagID
+	embeddedFileWord        ragel.FlagID
+	proseOrSearchURL        ragel.FlagID
+	docRefSuppressed        ragel.FlagID
+	partFnPrimaryScript     ragel.FlagID
+	partFnSafeExt           ragel.FlagID
+	ssTrigReqRec            ragel.FlagID
+	ssTrigUpload            ragel.FlagID
+	ssTrigJSON              ragel.FlagID
+	ssTrigHPP               ragel.FlagID
+	ssTrigDest              ragel.FlagID
+	ssTrigXML               ragel.FlagID
+	ssTrigSQLCase           ragel.FlagID
+	ssTrigProve             ragel.FlagID
+	coldWireCue             ragel.FlagID
+	coldB64PadCue           ragel.FlagID
+	coldUploadPathCue       ragel.FlagID
+	coldHPPCue              ragel.FlagID
+	coldMiscCue             ragel.FlagID
+	uaMozilla5              ragel.FlagID
+	uaBrowserEngine         ragel.FlagID
+	uaScannerTool           ragel.FlagID
+	uaAICLIAgent            ragel.FlagID
+	uaSDKClient             ragel.FlagID
+	bodyChunkZeroTerm       ragel.FlagID
+	bodyChunkTrailer        ragel.FlagID
+	bodyMPDisp              ragel.FlagID
+	bodyEmbeddedHTTP        ragel.FlagID
+	bodyHeaderCand          ragel.FlagID
+	hdrBoundaryDashDash     ragel.FlagID
+	hdrAdminPrefix          ragel.FlagID
+	morphemeTmplCue         ragel.FlagID
+	morphemeProtoCue        ragel.FlagID
 }
 
 type payloadSlotIDs struct {
@@ -367,7 +436,7 @@ func textRejectFlags(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 		// context score still requires openRedirHint, which stays in
 		// the rejection mask. Authority scores are checked separately.
 		f.redirEndpointCue,
-		// Prefix observations select a verifier. projectTextMorphology
+		// Prefix observations select a verifier. resolveMorphology
 		// still rejects every raw or decoded match, including nonthreat
 		// serialization and token metadata, before it reuses the result.
 		f.classicalEncoded, f.classicalObject,
@@ -409,59 +478,9 @@ type payloadRulesEngine struct {
 	reactive          reactiveMorphemeSpec
 	httpOnce          func() *httpRules
 	wsPool            sync.Pool
-	batchPool         sync.Pool
 }
 
 func (e *payloadRulesEngine) http() *httpRules { return e.httpOnce() }
-
-type embedWorkspace struct {
-	islands      islandObserver
-	sc           *ragel.Scratch
-	cv           canonicalView
-	docOuterJSON bool
-	regexDefEval regexDefTrackState
-	cfgLogEval   configLogTrackState
-	spans        [64]SegmentSpan
-	longSpans    []SegmentSpan
-	segEvals     [64]segmentSummary
-	scores       [64]float32
-	sortedScores [64]float32
-
-	keepTypeEvidence bool
-	witness          segmentWitness
-	chainScores      [64]float32
-	mergedBigram     [ragel.MaxCategories][ragel.MaxCategories]uint16
-	mathFoldBuf      []byte
-	mathFoldOff      []int32
-	mathFoldCount    int
-}
-
-const embedBatchChunk = 8
-
-type embedBatchWorkspace struct {
-	program *ragel.Program
-	ws      [embedBatchChunk]*embedWorkspace
-	scPtrs  [embedBatchChunk]*ragel.Scratch
-}
-
-func (bws *embedBatchWorkspace) ensure(e *payloadRulesEngine, n int) {
-	if bws.program != e.prog {
-		*bws = embedBatchWorkspace{program: e.prog}
-	}
-	if n > embedBatchChunk {
-		n = embedBatchChunk
-	}
-	for i := 0; i < n; i++ {
-		if bws.ws[i] == nil {
-			sc, err := e.prog.NewScratch()
-			if err != nil {
-				panic(err)
-			}
-			bws.ws[i] = &embedWorkspace{sc: sc}
-			bws.scPtrs[i] = sc
-		}
-	}
-}
 
 var (
 	globalRulesOnce sync.Once
@@ -475,209 +494,13 @@ func getRulesEngine() *payloadRulesEngine {
 	return globalRulesEng
 }
 
-func (e *payloadRulesEngine) acquireWorkspace() *embedWorkspace {
-	if v := e.wsPool.Get(); v != nil {
-		return v.(*embedWorkspace)
-	}
-	sc, err := e.prog.NewScratch()
-	if err != nil {
-		panic(err)
-	}
-	return &embedWorkspace{
-		sc: sc,
-	}
-}
-
-func (e *payloadRulesEngine) releaseWorkspace(ws *embedWorkspace) {
-	if ws != nil {
-		e.wsPool.Put(ws)
-	}
-}
-
-func (e *payloadRulesEngine) acquireBatchWorkspace(n int) *embedBatchWorkspace {
-	var bws *embedBatchWorkspace
-	if v := e.batchPool.Get(); v != nil {
-		bws = v.(*embedBatchWorkspace)
-	} else {
-		bws = &embedBatchWorkspace{}
-	}
-	bws.ensure(e, n)
-	return bws
-}
-
-func (e *payloadRulesEngine) releaseBatchWorkspace(bws *embedBatchWorkspace) {
-	if bws != nil {
-		e.batchPool.Put(bws)
-	}
-}
-
-// Identifier codes 1..38 cover folded ASCII letters, digits, '_' and
-// '-'. Zero denotes a byte outside the alphabet. Every pair has one
-// row whose set bits are the third letters requiring a full scan.
-const identStride = 39
-
-type identRejectTable [identStride * identStride]uint64
-
-const wordHasLetter = 1
-
-func compileIdentifierPlan(reject *identRejectTable) *ragel.WordPlan {
-	spec := ragel.WordSpec{Stride: identStride, Code: identCharIdxLUT, Trigrams: [][]uint64{reject[:]}}
-	for c, id := range spec.Code {
-		if id > 0 && id <= 26 {
-			spec.Tags[c] = wordHasLetter
-		}
-	}
-	return mustWordPlan(spec)
-}
-
-func mustWordPlan(spec ragel.WordSpec) *ragel.WordPlan {
-	p, err := ragel.CompileWordPlan(spec)
-	if err != nil {
-		panic(err)
-	}
-	return p
-}
-
-type gatePatternCollector struct {
-	identRejectPairs identRejectTable
-}
-
-func newGatePatternCollector() *gatePatternCollector {
-	gc := &gatePatternCollector{}
-	for _, pfx := range []string{
-		"_0x", "__w", "__e", "__v", "web", "cod",
-		"eyj", "ro0", "ywr", "gas",
-	} {
-		gc.markIdent3Gram(pfx)
-	}
-	return gc
-}
-
-func (gc *gatePatternCollector) markIdent3Gram(s string) {
-	if len(s) < 3 {
-		return
-	}
-	i0 := identCharIdxLUT[s[0]]
-	i1 := identCharIdxLUT[s[1]]
-	i2 := identCharIdxLUT[s[2]]
-	if i0 == 0 || i1 == 0 || i2 == 0 {
-		return
-	}
-	gc.identRejectPairs[uint16(i0)*identStride+uint16(i1)] |= 1 << i2
-}
-
-func (gc *gatePatternCollector) registerIdentLit(s string) {
-	if len(s) < 3 {
-		return
-	}
-	for i := 0; i < len(s); i++ {
-		if identCharIdxLUT[s[i]] == 0 {
-			return
-		}
-	}
-	gc.markIdent3Gram(s[:3])
-}
-
-func (gc *gatePatternCollector) registerIdentRegex(expr string) {
-	re, err := syntax.Parse(expr, syntax.Perl)
-	if err != nil {
-		return
-	}
-	if regexRequiresNonIdentByte(re) {
-		return
-	}
-	pfx := extractLeadingIdentPrefix(re)
-	if len(pfx) < 3 {
-		panic("secvec: regex can match pure [a-z0-9_-] identifier without >=3B literal prefix: " + expr)
-	}
-	gc.markIdent3Gram(pfx[:3])
-}
-
-func regexRequiresNonIdentByte(re *syntax.Regexp) bool {
-	switch re.Op {
-	case syntax.OpLiteral:
-		for _, r := range re.Rune {
-			if r >= 128 || identCharIdxLUT[byte(r)] == 0 {
-				return true
-			}
-		}
-		return false
-	case syntax.OpCharClass:
-		for i := 0; i+1 < len(re.Rune); i += 2 {
-			lo, hi := re.Rune[i], re.Rune[i+1]
-			if lo > 127 {
-				continue
-			}
-			if hi > 127 {
-				hi = 127
-			}
-			for r := lo; r <= hi; r++ {
-				if identCharIdxLUT[byte(r)] != 0 {
-					return false
-				}
-			}
-		}
-		return true
-	case syntax.OpConcat:
-		for _, sub := range re.Sub {
-			if regexRequiresNonIdentByte(sub) {
-				return true
-			}
-		}
-		return false
-	case syntax.OpAlternate:
-		if len(re.Sub) == 0 {
-			return false
-		}
-		for _, sub := range re.Sub {
-			if !regexRequiresNonIdentByte(sub) {
-				return false
-			}
-		}
-		return true
-	case syntax.OpCapture, syntax.OpPlus:
-		return len(re.Sub) > 0 && regexRequiresNonIdentByte(re.Sub[0])
-	case syntax.OpRepeat:
-		return re.Min >= 1 && len(re.Sub) > 0 && regexRequiresNonIdentByte(re.Sub[0])
-	default:
-		return false
-	}
-}
-
-func extractLeadingIdentPrefix(re *syntax.Regexp) string {
-	switch re.Op {
-	case syntax.OpLiteral:
-		var out [8]byte
-		w := 0
-		for _, r := range re.Rune {
-			if r >= 128 || identCharIdxLUT[byte(r)] == 0 || w >= len(out) {
-				break
-			}
-			out[w] = asciiLowerLUT[byte(r)]
-			w++
-		}
-		return string(out[:w])
-	case syntax.OpConcat, syntax.OpCapture, syntax.OpPlus:
-		if len(re.Sub) > 0 {
-			return extractLeadingIdentPrefix(re.Sub[0])
-		}
-	}
-	return ""
-}
-
-var compileGateCollector *gatePatternCollector
+type identRejectTable = fieldplan.Trigrams
 
 func reAtom(b *ragel.Builder, expr string) ragel.Expr {
-	if compileGateCollector != nil {
-		compileGateCollector.registerIdentRegex(expr)
-	}
 	return b.Re(expr, minirehs.FlagCaseless)
 }
 
 func litAtom(b *ragel.Builder, s string) ragel.Expr {
-	if compileGateCollector != nil {
-		compileGateCollector.registerIdentLit(strings.ToLower(s))
-	}
 	return b.LitI(s)
 }
 
@@ -685,24 +508,17 @@ func litAtom(b *ragel.Builder, s string) ragel.Expr {
 // patterns, and packs remaining literals into conflict-free AnyLitI batches (disjoint leading
 // and trailing bytes) so RE2's AST simplifier can NEVER factor a <3-byte prefix/suffix!
 func safeLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
-	return safeLitGroupOpt(b, true, lits...)
-}
-
-func safeLitGroupOpt(b *ragel.Builder, regIdent bool, lits ...string) ragel.Expr {
 	type bucket struct {
-		p3    string
+		p3    [3]byte
 		items []string
 	}
 	var buckets []bucket
-	idxByP3 := make(map[string]int, len(lits))
+	idxByP3 := make(map[[3]byte]int, len(lits))
 	for _, s := range lits {
 		if len(s) < 3 {
 			panic("secvec: literal shorter than 3 bytes forbidden in safeLitGroup: " + s)
 		}
-		if regIdent && compileGateCollector != nil {
-			compileGateCollector.registerIdentLit(strings.ToLower(s))
-		}
-		p3 := strings.ToLower(s[:3])
+		p3 := [3]byte{asciiLowerLUT[s[0]], asciiLowerLUT[s[1]], asciiLowerLUT[s[2]]}
 		if idx, ok := idxByP3[p3]; ok {
 			buckets[idx].items = append(buckets[idx].items, s)
 		} else {
@@ -805,15 +621,6 @@ func oastLabel(b *ragel.Builder) ragel.Expr {
 // ciLitGroup compiles case-insensitive literals with >=2B required literal bytes (keeping
 // 2B literals un-factored so NumAlwaysOn == 0 always holds) and registers pure-ident words.
 func ciLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
-	return ciLitGroupOpt(b, true, lits...)
-}
-
-// ciLitGroupNoGate compiles case-insensitive literals without updating identRejectPairs.
-func ciLitGroupNoGate(b *ragel.Builder, lits ...string) ragel.Expr {
-	return ciLitGroupOpt(b, false, lits...)
-}
-
-func ciLitGroupOpt(b *ragel.Builder, regIdent bool, lits ...string) ragel.Expr {
 	var branches []ragel.Expr
 	var threePlus []string
 	for _, s := range lits {
@@ -827,7 +634,7 @@ func ciLitGroupOpt(b *ragel.Builder, regIdent bool, lits ...string) ragel.Expr {
 		}
 	}
 	if len(threePlus) > 0 {
-		branches = append(branches, safeLitGroupOpt(b, regIdent, threePlus...))
+		branches = append(branches, safeLitGroup(b, threePlus...))
 	}
 	if len(branches) == 1 {
 		return branches[0]
@@ -837,7 +644,6 @@ func ciLitGroupOpt(b *ragel.Builder, regIdent bool, lits ...string) ragel.Expr {
 
 type exploitChainModule struct {
 	spec *embedRulesSpec
-	gc   *gatePatternCollector
 }
 
 func (m *exploitChainModule) Name() string { return "exploit_chains" }
@@ -849,21 +655,9 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	if ac, ok := any(b).(interface{ EnableACLookbehind() }); ok {
 		ac.EnableACLookbehind()
 	}
-	if m.gc != nil {
-		compileGateCollector = m.gc
-		defer func() { compileGateCollector = nil }()
-	}
 	ids := &m.spec.ids
 
-	// 1. Inline Context Gates (compiled into the same single-pass Ragel streaming machine!)
-	// GuardPrevNot ensures 3+ consecutive backticks/tildes (such as 14-backtick Markdown fences)
-	// trigger CtxMarkdownFence exactly ONCE per delimiter run rather than Parity-flipping!
-	b.GateToggle(ragel.CtxMarkdownFence, ragel.Alt(
-		b.GuardPrevNot('`', litAtom(b, "```")),
-		b.GuardPrevNot('~', litAtom(b, "~~~")),
-	))
-	b.GateEnter(ragel.CtxHTMLCodeBlock, safeLitGroup(b, "<code>", "<code ", "<pre>", "<pre "))
-	b.GateExit(ragel.CtxHTMLCodeBlock, safeLitGroup(b, "</code>", "</pre>"))
+	vecplan.DeclareCodeFences(b)
 
 	// 2. Shared Atomic Security Operators (all lowercase, >=3B Teddy-M3 required literals, numLit <= 256, NumAlwaysOn == 0)
 	opSQLQuoteEnd := b.Cat(CatQuoteDelim, safeLitGroup(b,
@@ -987,8 +781,8 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		safeLitGroup(b,
 			"=alert(", "=confirm(", "=prompt(",
 			"dataformatas=html", "dataformatas=\"html", "dataformatas='html")))
-	opXSSProto := b.Cat(CatEventProto, safeLitGroup(b,
-		"javascript:", "vbscript:", "data:text/html"))
+	linkHeads := safeLitGroup(b, "javascript:", "vbscript:", "data:text/html")
+	opXSSProto := b.Cat(CatEventProto, linkHeads)
 	opXSSDirectCall := b.Cat(CatEventProto, ragel.Alt(
 		reAtom(b, `(?:alert|confirm|prompt)\x60[a-z0-9$\x60'"\\/(]`),
 		safeLitGroup(b,
@@ -1038,7 +832,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	// A text filter can be the middle of a pipeline. Protect executable
 	// neighbors even if they have no argument or leading operator.
 	stop := ragel.BuildByteSetMask("|;& \t\r\n\"'")
-	b.RuleFlag(action, b.GuardPrevBoundary(stop, b.GuardNextBoundary(stop, ciLitGroupNoGate(b,
+	b.RuleFlag(action, b.GuardPrevBoundary(stop, b.GuardNextBoundary(stop, ciLitGroup(b,
 		"bash", "zsh", "pwsh", "powershell", "python", "perl", "ruby", "php", "cmd.exe",
 		"hostname", "whoami", "uname", "netstat", "ifconfig", "ipconfig", "getent", "env", "pwd",
 		"curl", "wget", "ping", "nslookup", "dig", "ncat", "socat", "echo", "printf",
@@ -1499,6 +1293,22 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	registerPayloadFlagsAndSlots(b, m.spec)
 	registerReactiveMorpheme(b, m.spec)
 	b.ObserveLiterals(fieldLiterals...)
+	b.ObserveMasks(markupTerms.LiteralMask, endpointTerms.LiteralMask, archiveTerms.LiteralMask)
+	if err := b.ObserveAnchors(documentAnchors); err != nil {
+		panic(err)
+	}
+	registerRecordFacts(b)
+	partReduction.Register(b)
+	b.ObserveLiteralBounds(archiveLiterals)
+	if err := b.ObserveClassifier(vecplan.RuntimeReference()); err != nil {
+		panic(err)
+	}
+	registerProjectionDocuments(b, &m.spec.flags)
+	vecplan.DeclareComparisonEdges(b, ids.sqlQuoteTaut, ids.sqlBareTaut)
+	m.spec.regs.links = vecplan.DeclareLinks(b, linkHeads)
+	vecplan.DeclareOperandWindow(b, ids.cmdShellExec)
+	vecplan.DeclareHeading(b)
+
 }
 
 // mustCompileRulesEngine compiles all 6 declarative Ragel rule modules into one merged
@@ -1507,13 +1317,14 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 //
 // Performance Invariant (enforced at compile time):
 //   - prog.Info().NumAlwaysOn == 0 (all patterns require >=2B literal prefix triggers)
-func mustCompileRulesEngine() *payloadRulesEngine {
+var declaredPayload = sync.OnceValues(compilePayloadDeclarations)
+
+func compilePayloadDeclarations() (*ragel.Program, *embedRulesSpec) {
 	spec := &embedRulesSpec{}
-	gc := newGatePatternCollector()
 
 	prog, err := ragel.CompileMergedWithOptions(
 		[]minirehs.Option{minirehs.WithMinLiteralLen(3)},
-		&exploitChainModule{spec: spec, gc: gc},
+		&exploitChainModule{spec: spec},
 		newMorphologyModule(spec),
 		newURISSRFModule(spec),
 		newRegexDefensiveModule(spec),
@@ -1539,6 +1350,11 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		panic(fmt.Sprintf("secvec: Teddy-M3 SIMD invariant violated: expected 0 always-on patterns, got %d (ids=%v)", info.NumAlwaysOn, badIDs))
 	}
 
+	return prog, spec
+}
+
+func mustCompileRulesEngine() *payloadRulesEngine {
+	prog, spec := declaredPayload()
 	return &payloadRulesEngine{
 		wordReject:        prog.DecisionFlags(wordRejectFlags(&spec.flags)),
 		wordSlots:         wordSlotMask(&spec.slots),
@@ -1546,8 +1362,8 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		primitiveFlags:    primitiveFlagMask(&spec.flags),
 		corroboratedFlags: corroboratedFlagMask(&spec.flags),
 		prog:              prog,
-		identRejectPairs:  gc.identRejectPairs,
-		identifierWords:   compileIdentifierPlan(&gc.identRejectPairs),
+		identRejectPairs:  fieldplan.IdentifierTable(),
+		identifierWords:   fieldplan.Identifiers(),
 		ids:               spec.ids,
 		flags:             spec.flags,
 		slots:             spec.slots,
@@ -1569,8 +1385,8 @@ func classicalEncodingPrefixes(b *ragel.Builder) ragel.Expr {
 		words = append(words, b.Lit(string(lit)))
 	}
 	for _, p := range b64DynamicPrefixes {
-		for c := p.lo; c <= p.hi; c++ {
-			words = append(words, b.Lit(string([]byte{p.first, p.second, c})))
+		for c := p.Lo; c <= p.Hi; c++ {
+			words = append(words, b.Lit(string([]byte{p.First, p.Second, c})))
 		}
 	}
 	for n := 0; n < 256; n++ {
@@ -1604,6 +1420,13 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	s.semiCommaExtra = b.Slot("genre_semi_comma_extra")
 	s.arithProbeScore = b.Slot("ssti_arith_probe")
 
+	var high [128]byte
+	for i := range high {
+		high[i] = 128 + byte(i)
+	}
+	if err := b.ObserveDecodedPrefix(ragel.DecodedPrefix{Limit: 640, AlternateLimit: 1500, AlternateFirst: "/#<", Sets: [4]string{";", ";,{", " ", string(high[:])}}); err != nil {
+		panic(err)
+	}
 	rGenreCap := b.Reg("genre_cap")
 	b.DefineParallelDFA("genre_head_cap_dfa", true, func(d *ragel.ParallelDFABuilder) {
 		d.OnSet(d.Start(), "/#<", ragel.DeadDFAState, ragel.EffectSetReg(rGenreCap, 1500))
@@ -1660,8 +1483,14 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"uses: ", "entrypoint ", "metadata:", "margin:", "apiversion:", "display:",
 	)))
 	addGenreSlot(s.srcDecls, b.GuardExactLineStart(ciLitGroup(b, "jobs:", "kind: ", "workdir ")))
+	genreCapLimit := func(ctx *ragel.ActionCtx) int {
+		if ctx.TrackLen() > 640 && ctx.Reg(rGenreCap) == 1500 {
+			return 1500
+		}
+		return 640
+	}
 	b.OnMatch(b.GuardExactLineStart(b.LitI("from ")), func(ctx *ragel.ActionCtx) {
-		if ctx.MatchStart() >= genreCapLimit(ctx.TrackBytes()) {
+		if ctx.MatchStart() >= genreCapLimit(ctx) {
 			return
 		}
 		la := ctx.Lookahead(67)
@@ -1678,24 +1507,24 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"readonly ", "runs-on:", "class ", "typedef ", "type ", "def ",
 	)))
 	b.OnMatch(b.GuardLineStart(b.LitI("self.")), func(ctx *ragel.ActionCtx) {
-		if ctx.MatchStart() < genreCapLimit(ctx.TrackBytes()) && !sliceHasPrefixASCII(ctx.Lookahead(12), "webpackchunk") {
+		if ctx.MatchStart() < genreCapLimit(ctx) && !sliceHasPrefixASCII(ctx.Lookahead(12), "webpackchunk") {
 			ctx.AddSlot(s.srcKeywords, 1)
 		}
 	})
 	addGenreSlot(s.srcKeywords, b.Re(`[a-z0-9_)]->[a-z_]`, minirehs.FlagCaseless))
 
-	addGenreSlot(s.mdMarkers, b.GuardMinRemaining(3, ciLitGroupNoGate(b, "](h", "](/", "](#")))
+	addGenreSlot(s.mdMarkers, b.GuardMinRemaining(3, ciLitGroup(b, "](h", "](/", "](#")))
 	addGenreSlot(s.mdMarkers, b.GuardMinRemaining(1, b.GuardExactLineStart(ragel.Alt(b.Lit("# "), b.Lit("##")))))
 	addGenreSlot(s.mdMarkers, b.GuardMinRemaining(1, ragel.Alt(b.Lit("\n- "), b.Lit("\n* "))))
 	addGenreSlot(s.mdMarkers, b.Re(`\n[1-9]\. `, 0))
 
-	addGenreSlot(s.htmlBlocks, ciLitGroupNoGate(b,
+	addGenreSlot(s.htmlBlocks, ciLitGroup(b,
 		"<article", "</article>", "<section", "</section>", "<p>", "<p ", "</p>",
 		"<div", "</div>", "<h1>", "<h2>", "<h3>", "<ul>", "<li>", "<li ",
 		"<span ", "<cite", "<table", "<blockquote",
 	))
 
-	addGenreSlot(s.proseWords, ciLitGroupNoGate(b,
+	addGenreSlot(s.proseWords, ciLitGroup(b,
 		" the ", " that ", " this ", " to ", " about ", " after ", " in ", " is ",
 		" of ", " on ", " for ", " with ", " which ", " would ",
 	))
@@ -1758,9 +1587,9 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		m[0] &^= uint64(1) << '='
 		return m
 	}()
-	b.RuleRestartDFA(dfas.arithParen, ciLitGroupNoGate(b, "@(", "#set("))
-	b.RuleRestartDFA(dfas.arithBrace, b.GuardPrevBoundary(notEqPrevMask, ciLitGroupNoGate(b, "{{", "${", "#{", "*{")))
-	b.OnMatch(b.GuardPrevInSet(ragel.BuildByteSetMask("="), ciLitGroupNoGate(b, "{{", "${", "#{", "*{")), func(ctx *ragel.ActionCtx) {
+	b.RuleRestartDFA(dfas.arithParen, ciLitGroup(b, "@(", "#set("))
+	b.RuleRestartDFA(dfas.arithBrace, b.GuardPrevBoundary(notEqPrevMask, ciLitGroup(b, "{{", "${", "#{", "*{")))
+	b.OnMatch(b.GuardPrevInSet(ragel.BuildByteSetMask("="), ciLitGroup(b, "{{", "${", "#{", "*{")), func(ctx *ragel.ActionCtx) {
 		if ctx.Slot(s.arithProbeScore) >= 90 {
 			return
 		}
@@ -1838,25 +1667,25 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"(benchmark(", ",benchmark(", "+benchmark(",
 		"union all select", "union%20all%20select", "union select null", "union%20select%20null",
 	))
-	b.RuleFlag(f.hasEncNewline, ciLitGroupNoGate(b,
+	b.RuleFlag(f.hasEncNewline, ciLitGroup(b,
 		"%0a", "%0d", "%25%30a", "%25%30d", "%e5%98%8a", "%c4%8a",
 	))
 	// A word alone is common in prose. Record a mutation directly at
 	// a quote boundary for the HTTP screen, without adding a scored chain.
 	f.quotedMutation = b.Flag("quoted_sql_mutation")
-	b.RuleFlag(f.quotedMutation, ciLitGroupNoGate(b, "' delete from ", "' update ", "' insert into ", "' drop table ",
+	b.RuleFlag(f.quotedMutation, ciLitGroup(b, "' delete from ", "' update ", "' insert into ", "' drop table ",
 		"\" delete from ", "\" update ", "\" insert into ", "\" drop table "))
-	b.RuleFlag(f.sqlCommentDash, ciLitGroupNoGate(b, "-- ", "--+"))
+	b.RuleFlag(f.sqlCommentDash, ciLitGroup(b, "-- ", "--+"))
 	b.RuleFlag(f.doubleDash, b.Lit("--"))
 	b.RuleFlag(f.selectStarFrom, b.LitI("select * from "))
 	b.RuleFlag(f.dotSleep, b.LitI(".sleep("))
-	b.RuleFlag(f.sqlSleepCall, ciLitGroupNoGate(b, " sleep(", "(sleep(", "(benchmark(", ",benchmark(", "+benchmark("))
-	b.RuleFlag(f.jsEqOrOps, ciLitGroupNoGate(b, "'||':", "'&&':", "=== \"=\"", "===\"=\"", "==='='"))
+	b.RuleFlag(f.sqlSleepCall, ciLitGroup(b, " sleep(", "(sleep(", "(benchmark(", ",benchmark(", "+benchmark("))
+	b.RuleFlag(f.jsEqOrOps, ciLitGroup(b, "'||':", "'&&':", "=== \"=\"", "===\"=\"", "==='='"))
 	b.RuleFlag(f.jsColonSpace, b.LitI("javascript: "))
 	b.RuleFlag(f.vbsOrDataHTML, ragel.Alt(b.LitI("vbscript:"), b.LitI("data:text/html")))
 	b.RuleFlag(f.mdFileLink, b.LitI("](file:///"))
 	b.RuleFlag(f.xmlEntityOrDoc, ragel.Alt(b.LitI("<!entity"), b.LitI("<!doctype")))
-	b.RuleFlag(f.styleDoubleBrace, ciLitGroupNoGate(b, "style={{", "line_format \"{{", "line_format `{{"))
+	b.RuleFlag(f.styleDoubleBrace, ciLitGroup(b, "style={{", "line_format \"{{", "line_format `{{"))
 	b.RuleFlag(f.actionsDoubleBrace, b.Lit("${{"))
 	b.RuleFlag(f.tmplDelims, ragel.Alt(b.Lit("{{"), b.Lit("${"), b.Lit("#{"), b.Lit("*{"), b.Lit("{$")))
 	b.RuleFlag(f.tmplAngleDelims, ragel.Alt(b.Lit("<#"), b.Lit("<%")))
@@ -1865,7 +1694,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	// Necessary literals only. These observations must not change the
 	// scalar identifier gate or participate in a positive decision.
 	b.RuleFlag(f.logEscapedSpace, ragel.Alt(b.Lit(`\n`), b.Lit(`\r`), b.Lit(`\t`)))
-	b.RuleFlag(f.classicalExpr, ciLitGroupNoGate(b,
+	b.RuleFlag(f.classicalExpr, ciLitGroup(b,
 		"{{", "${", "#{", "%{", "{%", "%7b%7b", "%7b%25", "%23%7b", "%24%7b", "%25%7b"))
 	invertFlagMask := func(m [4]uint64) [4]uint64 {
 		return [4]uint64{^m[0], ^m[1], ^m[2], ^m[3]}
@@ -1876,7 +1705,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	objectLen := ragel.BuildByteSetMask("+0123456789")
 	b.RuleFlag(f.classicalObject, b.GuardPrevBoundary(objectStart,
 		b.GuardNextInSet(objectLen, ragel.Alt(b.LitI("o:"), b.LitI("c:")))))
-	b.RuleFlag(f.classicalObject, ciLitGroupNoGate(b,
+	b.RuleFlag(f.classicalObject, ciLitGroup(b,
 		"!!", "!ruby/", `"__proto__"`, `"constructor"`, `"$type"`, `"__type"`,
 		`"@type"`, `"@class"`, "invokertransformer", "functors.instantiatefactory"))
 	b.RuleFlag(f.classicalAuthority, ragel.Alt(b.Lit("://"), b.LitI("%3a%2f%2f")))
@@ -1884,7 +1713,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.w3cDTD, b.LitI("-//w3c//dtd "))
 	b.RuleFlag(f.xxeActive, ragel.Alt(b.LitI("<!entity"), b.LitI("xi:include")))
 
-	b.RuleFlag(f.hardXXE, ciLitGroupNoGate(b, "<!entity", "xi:include", "file:///"))
+	b.RuleFlag(f.hardXXE, ciLitGroup(b, "<!entity", "xi:include", "file:///"))
 	b.RuleFlag(f.hardDeserPHPPy, ciLitGroup(b,
 		"o:4:\"", "o:5:\"", "o:6:\"", "o:7:\"", "o:8:\"", "o:9:\"", "o:10:\"", "o:11:\"", "o:12:\"",
 		"c:4:\"", "c:5:\"", "c:6:\"", "c:7:\"", "c:8:\"", "c:9:\"", "c:10:\"", "c:11:\"", "c:12:\"", "c:13:\"", "c:14:\"", "c:15:\"",
@@ -1896,40 +1725,40 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"powershell.exe", "pwsh -", "cmd /c ", "cmd.exe /c",
 		"invoke-expression", "invoke-webrequest", "downloadstring(", "frombase64string(", "-encodedcommand",
 	))
-	b.RuleFlag(f.hardCmdUnix, ciLitGroupNoGate(b,
+	b.RuleFlag(f.hardCmdUnix, ciLitGroup(b,
 		";/bin/sh", "|/bin/sh", "; /bin/sh", "| /bin/sh",
 		";/bin/bash", "|/bin/bash", "; /bin/bash", "| /bin/bash",
 		"/bin/sh -c", "/bin/sh -i", "/bin/bash -c", "/bin/bash -i",
 		"/dev/tcp/", "cat /etc/", "nc -e", "bash -i", "base64 -d", "base64 --decode",
 		"${ifs}", "os.system(", "exec.command(",
 	))
-	b.RuleFlag(f.hardSQLUnionNull, ciLitGroupNoGate(b,
+	b.RuleFlag(f.hardSQLUnionNull, ciLitGroup(b,
 		"union all select null", "union select null", "concat(0x", "(select md5(",
 	))
-	b.RuleFlag(f.hardSQLCore, ciLitGroupNoGate(b,
+	b.RuleFlag(f.hardSQLCore, ciLitGroup(b,
 		"union select", "union all select", "information_schema",
 		"sleep(", "pg_sleep(", "benchmark(", "waitfor delay",
 		"xp_cmdshell", "extractvalue(", "updatexml(",
 	))
 	b.RuleFlag(f.hardSQLConfirm, ragel.Alt(
 		b.Lit("--"),
-		ciLitGroupNoGate(b, "or 1=1", "union select", "union all select", "information_schema", "xp_cmdshell", "pg_sleep(", "waitfor delay"),
+		ciLitGroup(b, "or 1=1", "union select", "union all select", "information_schema", "xp_cmdshell", "pg_sleep(", "waitfor delay"),
 	))
 	b.RuleFlag(f.hardSQLStandalone, ragel.Alt(
 		b.Re(`^\s*(?:['")]\s*)?or\s+[0-9]+\s+between\s+[0-9]+\s+and\s+[0-9]+\s*$`, minirehs.FlagCaseless),
 		b.Re(`^\s*(?:\(\s*\|\|\s*[0-9]{1,6}\s*\)|\|\|'[0-9a-zA-Z]{1,16})\s*$`, 0),
-		ciLitGroupNoGate(b,
+		ciLitGroup(b,
 			"print @@", "from wp_users", "from mysql.user", "from pg_shadow", "from pg_authid",
 			"--sp_password", "0x77616974666f72", "0x6465636c617265",
 		),
 	))
-	b.RuleFlag(f.tsqlDeclareVar, ciLitGroupNoGate(b, "declare @"))
-	b.RuleFlag(f.tsqlTypeVar, ciLitGroupNoGate(b, "varchar", "varbinary", "char("))
-	b.RuleFlag(f.tsqlAssignVar, ciLitGroupNoGate(b, "select @", "set @"))
-	b.RuleFlag(f.ieXMLDataIslandOpen, ciLitGroupNoGate(b, "<xml ", "<xml\t"))
-	b.RuleFlag(f.ieXMLDataIslandSrc, ciLitGroupNoGate(b, ".xml\"", ".xml'", ".xml "))
-	b.RuleFlag(f.ieXMLDataIslandID, ciLitGroupNoGate(b, " id=", "\tid="))
-	b.RuleFlag(f.hardXSS, ciLitGroupNoGate(b,
+	b.RuleFlag(f.tsqlDeclareVar, ciLitGroup(b, "declare @"))
+	b.RuleFlag(f.tsqlTypeVar, ciLitGroup(b, "varchar", "varbinary", "char("))
+	b.RuleFlag(f.tsqlAssignVar, ciLitGroup(b, "select @", "set @"))
+	b.RuleFlag(f.ieXMLDataIslandOpen, ciLitGroup(b, "<xml ", "<xml\t"))
+	b.RuleFlag(f.ieXMLDataIslandSrc, ciLitGroup(b, ".xml\"", ".xml'", ".xml "))
+	b.RuleFlag(f.ieXMLDataIslandID, ciLitGroup(b, " id=", "\tid="))
+	b.RuleFlag(f.hardXSS, ciLitGroup(b,
 		"<script>alert", "<script>eval", "<script>fetch", "<script>confirm", "<script>prompt",
 		"<script>document.cookie", "onerror=alert", "onload=alert", "javascript:alert", "<svg/onload", "<svg onload",
 		"dataformatas=html", "dataformatas=\"html", "dataformatas='html",
@@ -1951,13 +1780,13 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.jsonLDSchemaOrg, ciLitGroup(b, "schema.org", "w3.org/ns/"))
 	b.RuleFlag(f.jsonLDContext, b.LitI("\"@context\""))
 	b.RuleFlag(f.systemdUnit, b.LitI("[unit]"))
-	b.RuleFlag(f.systemdSect, ciLitGroupNoGate(b, "[service]", "[install]", "[timer]", "[socket]"))
-	b.RuleFlag(f.systemdBad, ragel.Alt(b.Lit("&&"), b.Lit("$("), ciLitGroupNoGate(b, "/etc/passwd", "/.env", "nc -e")))
+	b.RuleFlag(f.systemdSect, ciLitGroup(b, "[service]", "[install]", "[timer]", "[socket]"))
+	b.RuleFlag(f.systemdBad, ragel.Alt(b.Lit("&&"), b.Lit("$("), ciLitGroup(b, "/etc/passwd", "/.env", "nc -e")))
 	b.RuleFlag(f.openAPIRef, b.LitI("$ref"))
-	b.RuleFlag(f.schemaExt, ciLitGroupNoGate(b, ".yaml", ".yml", ".json"))
-	b.RuleFlag(f.openAPIBad, ciLitGroupNoGate(b, "/etc/", "/proc/", "win.ini", "boot.ini", "../../../.."))
+	b.RuleFlag(f.schemaExt, ciLitGroup(b, ".yaml", ".yml", ".json"))
+	b.RuleFlag(f.openAPIBad, ciLitGroup(b, "/etc/", "/proc/", "win.ini", "boot.ini", "../../../.."))
 	b.RuleFlag(f.dotDotSlash, b.Lit("../"))
-	b.RuleFlag(f.relImportTok, ciLitGroupNoGate(b,
+	b.RuleFlag(f.relImportTok, ciLitGroup(b,
 		"from \"../", "from '../", "require(\"../", "require('../",
 		"import \"../", "import '../", "[\"..",
 	))
@@ -1968,17 +1797,17 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.callbackEndpoint = b.Flag("callback_endpoint")
 	registerPrivatePath(b, f)
 	f.pipeCommand = b.Flag("pipe_command")
-	b.RuleFlag(f.pipeCommand, ciLitGroupNoGate(b, "|echo ", "| echo ", "|printf ", "| printf ", "|sleep ", "| sleep "))
+	b.RuleFlag(f.pipeCommand, ciLitGroup(b, "|echo ", "| echo ", "|printf ", "| printf ", "|sleep ", "| sleep "))
 	f.shellDelay = b.Flag("shell_delay")
 	b.RuleFlag(f.shellDelay, b.GuardNextInSet(ragel.BuildByteSetMask("0123456789"),
-		ciLitGroupNoGate(b, ";sleep ", "|sleep ", "&sleep ", "; sleep ", "| sleep ", "& sleep ")))
+		ciLitGroup(b, ";sleep ", "|sleep ", "&sleep ", "; sleep ", "| sleep ", "& sleep ")))
 	f.openRedirHint = b.Flag("open_redir_hint")
 	f.urlAuthCue = b.Flag("url_auth_cue")
 	f.highRiskFile = b.Flag("high_risk_file")
 	f.nonFileDangerScheme = b.Flag("non_file_danger_scheme")
 
 	b.RuleFlag(f.highRiskSSRF, oastLabel(b))
-	b.RuleFlag(f.highRiskSSRF, ciLitGroupNoGate(b,
+	b.RuleFlag(f.highRiskSSRF, ciLitGroup(b,
 		"169.254.169.254", "169.254.170.2", "metadata.google", "metadata.goog",
 		"100.100.100.200", "fd00:ec2::254", "oastify.com",
 		"interact.sh", "interactsh", "burpcollaborator", "dnslog.cn", ".dnslog.", "ceye.io",
@@ -1990,7 +1819,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.internalSSRFHost, ragel.Alt(
 		b.GuardPrevBoundary(ssrfIPPrevMask, b.GuardNextBoundary(ssrfIPNextMask, b.Lit("127.0.0.1"))),
 		b.GuardPrevBoundary(ssrfIPPrevMask, b.GuardNextInSet(ssrfDigitMask, b.Lit("0.0.0.0:"))),
-		ciLitGroupNoGate(b,
+		ciLitGroup(b,
 			"169.254.", "100.100.100.200", "metadata.google", "metadata.goog", "://metadata.",
 			"fd00:ec2::254", "://127.", "//127.0.0.1", "://localhost", "localhost:",
 			"ip6-loopback", "ip6-localhost", "[::1]", "[::ffff:127.", "://0.0.0.0", "//0.0.0.0", "://0.",
@@ -2019,7 +1848,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		suffixes = append(suffixes, "."+domain)
 		rooted = append(rooted, "."+domain+".")
 	}
-	endpoint := ragel.Alt(ciLitGroupNoGate(b, suffixes...), ciLitGroupNoGate(b, rooted...))
+	endpoint := ragel.Alt(ciLitGroup(b, suffixes...), ciLitGroup(b, rooted...))
 	b.RuleFlag(f.callbackEndpoint, b.GuardPrevInSet(labels, b.GuardNextBoundary(endHost, endpoint)))
 	// A nested URL may leave a quoted delimiter after the last decoded
 	// layer. Validate only the boundary at this match, with fixed lookahead.
@@ -2030,12 +1859,12 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		}
 	})
 	b.RuleFlag(f.oastCanaryHost, oastLabel(b))
-	b.RuleFlag(f.oastCanaryHost, ciLitGroupNoGate(b,
+	b.RuleFlag(f.oastCanaryHost, ciLitGroup(b,
 		"interact.sh", "interactsh", "oastify.com", "burpcollaborator",
 		"evil.com", "evil.tld", "attacker.com", "attacker.tld",
 	))
 	b.RuleFlag(f.openRedirHint, oastLabel(b))
-	b.RuleFlag(f.openRedirHint, ciLitGroupNoGate(b,
+	b.RuleFlag(f.openRedirHint, ciLitGroup(b,
 		"?http://", "?https://", "?//",
 		"interact.sh", "interactsh", "oastify.com", "burpcollaborator",
 		"evil.com", "evil.tld", "attacker.com", "attacker.tld",
@@ -2045,17 +1874,17 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"goto=", "rurl=", "dest=", "dest_url=", "destination=", "next_url=",
 	))
 	b.RuleFlag(f.urlAuthCue, ragel.Alt(
-		ciLitGroupNoGate(b, "//", "/\\", "/\t/", ":\\", ":/\\", "http:", "https:"),
+		ciLitGroup(b, "//", "/\\", "/\t/", ":\\", ":/\\", "http:", "https:"),
 		b.Lit("\xe3\x80\xb5"),
 		b.Lit("\xe3\x80\xb1"),
 		b.Lit("/\xe3\x83\xbc"),
 		b.Lit("\xef\xbc\x8f"),
 		b.Lit("\xef\xbc\xbc"),
 	))
-	b.RuleFlag(f.highRiskFile, ciLitGroupNoGate(b,
+	b.RuleFlag(f.highRiskFile, ciLitGroup(b,
 		"/etc/passwd", "/etc/shadow", "/proc/self/", "win.ini", "boot.ini",
 	))
-	b.RuleFlag(f.nonFileDangerScheme, ciLitGroupNoGate(b,
+	b.RuleFlag(f.nonFileDangerScheme, ciLitGroup(b,
 		"gopher://", "dict://", "file://localhost", "phar://", "expect://",
 		"tftp://", "jar:http", "jar:file", "netdoc://", "ldap://127.", "rmi://127.",
 	))
@@ -2111,12 +1940,12 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 
 	b.RuleFlag(f.ro0abLit, b.LitI("ro0ab"))
 	b.RuleFlag(f.xmlCloseTag, b.Lit("</"))
-	b.RuleFlag(f.htmlDocMarkup, ciLitGroupNoGate(b,
+	b.RuleFlag(f.htmlDocMarkup, ciLitGroup(b,
 		"<article", "<section", "<html", "<body", "<div", "<h1>", "<h2>", "<h3>", "<p>", "<p ", "<ul>",
 	))
 	b.RuleFlag(f.tripleDotDot, ragel.Alt(b.Lit("../../.."), b.Lit(`..\..\..`)))
-	b.RuleFlag(f.midSlashDotDot, ciLitGroupNoGate(b, "/../", `\..\`, "//.."))
-	b.RuleFlag(f.docSlugCritTarget, ciLitGroupNoGate(b,
+	b.RuleFlag(f.midSlashDotDot, ciLitGroup(b, "/../", `\..\`, "//.."))
+	b.RuleFlag(f.docSlugCritTarget, ciLitGroup(b,
 		"/etc/passwd", "/etc/shadow", "/etc/hosts", "/proc/self",
 		"win.ini", "boot.ini", "system32", "/.env",
 		"/.git/", ".git/config", ".git/head", ".git/index", ".git/packed-refs", ".git/logs/", ".git/commit_editmsg", "/.git-credentials",
@@ -2132,17 +1961,17 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"/actuator/env", "/actuator/heapdump", "/actuator/configprops",
 		".bash_history", "wp-config.php", "meta-data/", "web-inf/",
 	))
-	b.RuleFlag(f.docConfigSlug, ciLitGroupNoGate(b,
+	b.RuleFlag(f.docConfigSlug, ciLitGroup(b,
 		"nginx.conf-", "httpd.conf-", "my.cnf-", "php.ini-",
 		"web.xml-", "web.config-", "application.properties-",
 		"/etc/designs/", "/etc/clientlibs/",
 	))
 	b.RuleFlag(f.redirBlockCue, b.Lit("]("))
-	b.RuleFlag(f.redirBlockCue, ciLitGroupNoGate(b, "fetch url=", "ssrf"))
+	b.RuleFlag(f.redirBlockCue, ciLitGroup(b, "fetch url=", "ssrf"))
 	b.RuleFlag(f.redirQueryProto, b.Lit("?//"))
-	b.RuleFlag(f.redirQueryProto, ciLitGroupNoGate(b, "?http://", "?https://"))
+	b.RuleFlag(f.redirQueryProto, ciLitGroup(b, "?http://", "?https://"))
 	b.RuleFlag(f.redirOAuth2, b.LitI("/oauth2/"))
-	b.RuleFlag(f.redirEndpointCue, ciLitGroupNoGate(b,
+	b.RuleFlag(f.redirEndpointCue, ciLitGroup(b,
 		"www.interact.sh", "redirect", "redir", "logout", "logoff", "login", "signin", "signout",
 		"sso", "link", "jump", "goto", "return", "leave", "external", "forward", "out.",
 	))
@@ -2151,33 +1980,33 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.nosqlActivePunct, b.Lit(`"$`))
 	b.RuleFlag(f.nosqlActivePunct, b.Lit("[$"))
 	b.RuleFlag(f.nosqlActivePunct, b.Lit("*)("))
-	b.RuleFlag(f.containerCLICmd, ciLitGroupNoGate(b, "docker exec ", "docker run ", "kubectl exec "))
-	b.RuleFlag(f.hardUnixShellTok, ciLitGroupNoGate(b, "/bin/sh", "/bin/bash", "/dev/tcp/", "${ifs}", "nc -e", "cat /etc/"))
+	b.RuleFlag(f.containerCLICmd, ciLitGroup(b, "docker exec ", "docker run ", "kubectl exec "))
+	b.RuleFlag(f.hardUnixShellTok, ciLitGroup(b, "/bin/sh", "/bin/bash", "/dev/tcp/", "${ifs}", "nc -e", "cat /etc/"))
 	b.RuleFlag(f.httpTripleSlash, b.LitI("http:///http"))
 	b.RuleFlag(f.htmlEscJNDILit, b.LitI("$&#123;jndi:"))
-	b.RuleFlag(f.sqlBoolOrSelectSpace, ciLitGroupNoGate(b, " and ", " or ", "select "))
+	b.RuleFlag(f.sqlBoolOrSelectSpace, ciLitGroup(b, " and ", " or ", "select "))
 	b.RuleFlag(f.erbOpenTag, b.Lit("<%"))
 	b.RuleFlag(f.sqlSemiUpdateTick, b.LitI("; update `"))
-	b.RuleFlag(f.sqlDDLOrWaitfor, ciLitGroupNoGate(b, " table ", " database ", "insert into ", "waitfor "))
+	b.RuleFlag(f.sqlDDLOrWaitfor, ciLitGroup(b, " table ", " database ", "insert into ", "waitfor "))
 	b.RuleFlag(f.proseToSet, b.LitI(" to set "))
 	b.RuleFlag(f.escapedFastjsonType, b.LitI(`\"@type\"`))
-	b.RuleFlag(f.promptImperativeTok, ciLitGroupNoGate(b, "ignore ", "disregard ", "forget ", "<|im_start|>"))
+	b.RuleFlag(f.promptImperativeTok, ciLitGroup(b, "ignore ", "disregard ", "forget ", "<|im_start|>"))
 	b.RuleFlag(f.winNetstatLit, b.LitI(`\nnetstat -a`))
-	b.RuleFlag(f.sstiDoubleBraceGadget, ciLitGroupNoGate(b,
+	b.RuleFlag(f.sstiDoubleBraceGadget, ciLitGroup(b,
 		"7*7", "7*'7'", "__class__", "__mro__", "__subclasses__", "__globals__", "__builtins__",
 		"__import__", "_memberaccess", "allowstaticmethodaccess",
 		"os.popen", "cycler", "lipsum", "freemarker", "java.lang.runtime", "processbuilder",
 	))
 	b.RuleFlag(f.hardSSTIStandalone, ragel.Alt(
 		b.Re(`^\s*\{\{\s*(?:request|config|self|settings)\s*\}\}\s*$`, minirehs.FlagCaseless),
-		ciLitGroupNoGate(b,
+		ciLitGroup(b,
 			"={{ request }}", "={{request}}", "={{ config }}", "={{config}}", "={{ self }}", "={{self}}",
 		),
 	))
 	b.RuleFlag(f.vulnAssessProbe, ragel.Alt(
 		b.GuardPrevBoundary(nonWordMask, b.GuardNextBoundary(nonWordMask, b.LitI("sqlvuln"))),
 		b.Re(`[?&][a-z0-9_]+=\{\{[0-9]{2,6}\*`, minirehs.FlagCaseless),
-		ciLitGroupNoGate(b, "/__${t", "{{rand_base(", "{{rand_text_", "{{rand_int("),
+		ciLitGroup(b, "/__${t", "{{rand_base(", "{{rand_text_", "{{rand_int("),
 	))
 
 	highPrevMask := func() [4]uint64 {
@@ -2186,7 +2015,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		m[3] = ^uint64(0)
 		return m
 	}()
-	sensTargets := ciLitGroupNoGate(b, "/etc/passwd", "/proc/self/", "/.env")
+	sensTargets := ciLitGroup(b, "/etc/passwd", "/proc/self/", "/.env")
 	b.RuleFlag(f.sensFileAnyHit, sensTargets)
 	b.RuleFlag(f.cjkSensFileHit, b.GuardPrevInSet(highPrevMask, sensTargets))
 
@@ -2196,24 +2025,15 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	// least one of these contiguous anchors. A hit is not a verdict.
 	// Fold the JWT prefix here but keep the exact spelling in the verifier.
 	f.classicalMarkup = b.Flag("classical_markup_auth")
-	b.RuleFlag(f.classicalMarkup, ciLitGroupNoGate(b,
+	b.RuleFlag(f.classicalMarkup, ciLitGroup(b,
 		"xi:include", "<esi:include", "<xsl:", "<!--#", "eyj", "*)(", ")(|(", ")(&("))
 
 	b.RuleFlag(f.cjkSleepHit, b.GuardPrevInSet(highPrevMask, b.LitI("sleep(")))
 	registerHTTPPeelCues(b, f)
 }
 
-func genreCapLimit(tb []byte) int {
-	if len(tb) > 640 && (tb[0] == '/' || tb[0] == '#' || tb[0] == '<') {
-		return 1500
-	}
-	return 640
-}
-
 var (
-	asciiLowerLUT   [256]byte
-	lexicalByte     [256]byte
-	identCharIdxLUT [256]uint8
+	asciiLowerLUT [256]byte
 )
 
 func init() {
@@ -2224,21 +2044,8 @@ func init() {
 		} else {
 			asciiLowerLUT[i] = b
 		}
-		switch {
-		case b >= 'a' && b <= 'z':
-			identCharIdxLUT[i] = b - 'a' + 1
-		case b >= 'A' && b <= 'Z':
-			identCharIdxLUT[i] = b - 'A' + 1
-		case b >= '0' && b <= '9':
-			identCharIdxLUT[i] = 27 + (b - '0')
-		case b == '_':
-			identCharIdxLUT[i] = 37
-		case b == '-':
-			identCharIdxLUT[i] = 38
-		}
+
 	}
-	lexicalByte = asciiLowerLUT
-	lexicalByte['\r'], lexicalByte['\n'], lexicalByte['\t'] = ' ', ' ', ' '
 }
 
 func isHexChar(c byte) bool {

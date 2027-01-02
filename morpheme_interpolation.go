@@ -1,8 +1,8 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // Delimiter admission can be lossy. Only CompleteInterpolation can
@@ -181,27 +181,33 @@ func (trace *familyTrace) projectInterpolation(p morpheme.Interpolation, percent
 		percentLiteral: percent, family: label, strength: score}
 }
 
-// Demand at least one full syntax window of fill on both sides. This
-// keeps normal identifiers and short text around a template ineligible.
-const marginWindow = 64
-
-// Positions are from the original field, independent of the segment
-// which happened to contain the opening or closing delimiter.
-func (s *payloadStream) marginInterpolation(trace *familyTrace) islandDecision {
-	start, end, width, ok := s.margins.Window(len(s.raw))
-	if !ok || end-start > marginWindow {
+// This contributor consumes only a sealed field and has no HTTP dependency.
+func (trace *familyTrace) applicationDecision(w *morpheme.Workspace) islandDecision {
+	p, ok := w.CompleteMemberApplication()
+	if !ok {
 		return islandDecision{}
 	}
-	w := s.ws.islands.read(s.raw[start:end], morpheme.ModePayload)
-	p, ok := w.IsolatedInterpolation(width)
-	if !ok || start+int(p.RawStart) < marginWindow || len(s.raw)-start-int(p.RawEnd) < marginWindow || p.View != morpheme.ViewRaw || p.Statement || p.Infix == 0 || p.Numbers < 2 || p.Names != 0 || p.Calls != 0 || p.Literals != 0 || p.Filters != 0 {
+	method, key, ok := p.AppliedMember()
+	if !ok {
 		return islandDecision{}
 	}
-	d := trace.projectInterpolation(p, false)
-	if !d.recover {
+	switch p.Form {
+	case morpheme.PrefixedApplication:
+		if !w.IdentifierIs(p.Head, "new") {
+			return islandDecision{}
+		}
+		evaluate := !key.IsIdentifierLike() && (w.IdentifierIs(method, "evaluate") || w.IdentifierIs(method, "eval"))
+		launch := (w.IdentifierIs(method, "exec") || w.IdentifierIs(method, "execute")) &&
+			(w.IdentifierIs(key, "executable") || w.IdentifierIs(key, "command"))
+		if !evaluate && !launch {
+			return islandDecision{}
+		}
+	case morpheme.SequenceApplication:
+		if !w.IdentifierIs(method, "execute") {
+			return islandDecision{}
+		}
+	default:
 		return islandDecision{}
 	}
-	d.start += uint32(start)
-	d.end += uint32(start)
-	return d
+	return trace.projectInterpolation(p, false)
 }

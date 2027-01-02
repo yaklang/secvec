@@ -143,22 +143,6 @@ func (o *httpObservedValues) place(k httpValueKey) *httpValueParts {
 	return &h.parts
 }
 
-// Transfer ownership before the primary slot is reused. No large vector
-// is copied. If a reserve slot is replaced, recycle its old storage.
-func (o *httpObservedValues) replace(s *httpSemanticState, slot int) {
-	if slot == len(o.primary) {
-		o.primary = append(o.primary, httpValueKey{})
-		return
-	}
-	old := o.primary[slot]
-	o.primary[slot] = httpValueKey{}
-	if old.modes != 0 {
-		if parts := o.place(old); parts != nil {
-			*parts, s.slots[slot].parts = s.slots[slot].parts, *parts
-		}
-	}
-}
-
 func (o *httpObservedValues) keep(w *HTTPRegionWorkspace, slot, index int, score float32) {
 	if slot < 0 && o.options.Reserve == 0 {
 		return
@@ -171,6 +155,9 @@ func (o *httpObservedValues) keep(w *HTTPRegionWorkspace, slot, index int, score
 	k := httpValueKey{index: index, errorAt: -1, location: f.loc, priority: math.Float32bits(score)}
 	var parts *httpValueParts
 	if slot >= 0 {
+		if slot >= len(w.semantic.slots) || w.semantic.slots[slot] == nil {
+			return
+		}
 		dst := w.semantic.slots[slot]
 		if dst.available {
 			k.declared, k.modes, k.shared, k.terminal = dst.declared, dst.mask(), dst.shared, dst.terminal
@@ -184,18 +171,14 @@ func (o *httpObservedValues) keep(w *HTTPRegionWorkspace, slot, index int, score
 		parts = &dst.parts
 	}
 	var v payloadReadings
-	sc := w.embed.sc
 	switch a.component {
 	case httpPair:
-		raw, offset, ok := sc.SuffixView(ragel.FieldIdentity)
-		if !ok {
+		r := &w.semantic.suffix
+		if !r.Present(ragel.FieldIdentity) {
 			return
 		}
-		k.offset, k.declared = int(offset), ragel.FieldPercent
-		v[0] = raw
-		for i := 1; i < len(v); i++ {
-			v[i], _, _ = sc.SuffixView(ragel.FieldEncoding(i))
-		}
+		k.offset, k.declared = int(r.Offset()), ragel.FieldPercent
+		w.structure.buffers.inputs().load(&v, r)
 	case httpValueOnly:
 		if slot >= 0 && (!o.options.KeepRawCookies || f.loc != LocCookie) {
 			return
@@ -205,9 +188,7 @@ func (o *httpObservedValues) keep(w *HTTPRegionWorkspace, slot, index int, score
 			return
 		}
 		k.declared = declared
-		for i := range v {
-			v[i], _ = sc.FieldView(ragel.FieldEncoding(i))
-		}
+		w.structure.buffers.inputs().load(&v, &w.semantic.readings)
 	default:
 		return
 	}
@@ -264,6 +245,9 @@ func (o *httpObservedValues) visit(w *HTTPRegionWorkspace, raw []byte) error {
 		return nil
 	}
 	for i, t := range w.top.Finish() {
+		if t.Slot < 0 || t.Slot >= len(o.primary) || t.Slot >= len(w.semantic.slots) || w.semantic.slots[t.Slot] == nil {
+			continue
+		}
 		k := &o.primary[t.Slot]
 		if k.modes != 0 {
 			if err := o.emit(w, raw, k, &w.semantic.slots[t.Slot].parts, i+1, 0); err != nil {

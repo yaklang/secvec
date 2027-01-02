@@ -17,7 +17,8 @@ type EdgeLimits struct {
 }
 
 const (
-	maxEdgeFields  = 65536
+	// EdgeMaxFields bounds each learner table and each checkpoint.
+	EdgeMaxFields  = 65536
 	maxEdgeRecords = 1 << 20
 )
 
@@ -172,7 +173,7 @@ func (e *HTTPEdge) NewLearner(limits EdgeLimits) (*EdgeLearner, error) {
 	if limits.PerSource == 0 {
 		limits.PerSource = max(1, limits.Records/2)
 	}
-	if e == nil || e.detector == nil || limits.Fields < 1 || limits.Fields > maxEdgeFields || limits.Records < 1 || limits.Records > maxEdgeRecords ||
+	if e == nil || e.detector == nil || limits.Fields < 1 || limits.Fields > EdgeMaxFields || limits.Records < 1 || limits.Records > maxEdgeRecords ||
 		limits.PerSource < 1 || limits.PerSource > limits.Records {
 		return nil, errors.New("secvec: invalid edge or learning bounds")
 	}

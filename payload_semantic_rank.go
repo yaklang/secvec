@@ -165,7 +165,7 @@ func (m *Model) DetectPayloadSemanticResult(raw []byte, ranker *PayloadSemanticR
 	return m.payloadSemanticResult(raw, ranker, nil)
 }
 
-func (m *Model) payloadSemanticResult(raw []byte, ranker *PayloadSemanticRankModel, ws *embedWorkspace) (DetectionResult, PayloadSemanticRanking, error) {
+func (m *Model) payloadSemanticResult(raw []byte, ranker *PayloadSemanticRankModel, worker *PayloadWorker) (DetectionResult, PayloadSemanticRanking, error) {
 	var out DetectionResult
 	var q PayloadSemanticRanking
 	out.Coverage.InputBytes = len(raw)
@@ -174,11 +174,28 @@ func (m *Model) payloadSemanticResult(raw []byte, ranker *PayloadSemanticRankMod
 		out.summarize()
 		return out, q, errors.New("secvec: semantic ranking requires a 128d payload model and a semantic ranker")
 	}
-	data := wholePayloadRank{semantic: ranker}
+	var data *wholePayloadRank
+	var obs *payloadStructureObserver
+	var session *FieldSession
+	if worker != nil {
+		if worker.semanticRank == nil {
+			worker.semanticRank = new(wholePayloadRank)
+		}
+		data = worker.semanticRank
+		*data = wholePayloadRank{semantic: ranker}
+		obs = &worker.semanticObs
+		session = &worker.session
+	} else {
+		data = new(wholePayloadRank)
+		data.semantic = ranker
+		obs = new(payloadStructureObserver)
+	}
 	o := rankInterpretationOptions(ranker.grid)
 	ranker.plan.observers(&o)
 	o.FieldGrams = true
-	r, err := m.detectPayloadUsing(raw, ContentOff, nil, nil, &payloadStructureObserver{options: o, whole: &data}, ws)
+	*obs = payloadStructureObserver{options: o, whole: data}
+	r, err := m.detectPayloadUsing(raw, ContentOff, nil, nil, obs, session)
+	*obs = payloadStructureObserver{}
 	if data.missingGrams && err == nil {
 		err = errors.New("secvec: missing field gram observation")
 	}

@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+)
 
 var trimWSLUT = [256]bool{
 	' ':  true,
@@ -15,23 +18,29 @@ var trimWSLUT = [256]bool{
 // sub-machine modules compiled into one single-walk *ragel.Program via
 // ragel.CompileMergedWithOptions.
 type embedRulesSpec struct {
-	ids      payloadChainIDs
-	flags    payloadFlagIDs
-	slots    payloadSlotIDs
-	regs     payloadRegIDs
-	subs     payloadSubIDs
-	dfas     payloadDFAIDs
-	reactive reactiveMorphemeSpec
+	ids           payloadChainIDs
+	flags         payloadFlagIDs
+	slots         payloadSlotIDs
+	regs          payloadRegIDs
+	subs          payloadSubIDs
+	dfas          payloadDFAIDs
+	reactive      reactiveMorphemeSpec
+	sqlChainMask  [ragel.DirtyChainWords]uint64
+	sstiChainMask [ragel.DirtyChainWords]uint64
+	pathChainMask [ragel.DirtyChainWords]uint64
 }
 
 type payloadRegIDs struct {
+	links                       vecplan.LinkObservations
 	uriAuthorityEnd             ragel.RegID
+	uriAuthorityCount           ragel.RegID
 	classHeader, streamHeader   bindingRegisters
 	attributeStart              ragel.RegID
 	attributeEnd                ragel.RegID
 	scriptEnd, activeMarkup     ragel.RegID
 	displayExpression           ragel.RegID
 	reportQuery                 ragel.RegID
+	reportTail                  ragel.RegID
 	scalarLaunch                ragel.RegID
 	graphVariable               ragel.RegID
 	javaSerMagicOffset          ragel.RegID
@@ -42,16 +51,58 @@ type payloadRegIDs struct {
 	ctxOpenRedirWithCanaryScore ragel.RegID
 	regexRuleScore              ragel.RegID
 	cfgLogScore                 ragel.RegID
+	directiveStart              ragel.RegID
+	directiveEnd                ragel.RegID
+	docObsFacts                 ragel.RegID
+	shortShellEnd               ragel.RegID
+	shortShellKind              ragel.RegID
+	scalarProofBehavior         ragel.RegID
+	scalarNavBehavior           ragel.RegID
+	uriDestDomain               ragel.RegID
+	ormVerifyBits               ragel.RegID
+	tmplVerifyBits              ragel.RegID
+	morphemeDecision            ragel.RegID
+	morphemeSpanStart           ragel.RegID
+	morphemeSpanEnd             ragel.RegID
+	structColdBehavior          ragel.RegID
 }
 
+// Context constraint flags packed into bits 8..18 of structColdBehavior
+// (low 8 bits carry scalarBeh* codes).
+const (
+	structFlagNotHeader        int32 = 1 << 8  // do not fire on LocHeader
+	structFlagNotPath          int32 = 1 << 9  // do not fire on LocPath (e.g. FileUpload)
+	structFlagNotOpaqueBody    int32 = 1 << 10 // do not fire on LocBody + (httpOpaque|httpMultipart)
+	structFlagNotIdentityKey   int32 = 1 << 11 // do not fire when key is identityTarget
+	structFlagFormOrCookieDec  int32 = 1 << 12 // on TrackDecoded, require NestedLayers<=1 && (isForm||LocCookie)
+	structFlagNotPassiveKey    int32 = 1 << 13 // do not fire when key is passive (Resource path)
+	structFlagDecodedView      int32 = 1 << 14 // evidence came from JSON/percent decoded view
+	structFlagBodyOnly         int32 = 1 << 15 // requires LocBody + (httpOpaque|httpMultipart)
+	structFlagPayloadSkip      int32 = 1 << 16 // skip on standalone payload_detect (HTTP-only constraint)
+	structFlagRequireScalarVec int32 = 1 << 17 // require behaviorScalarVec(v) (no source/article/minJS suppression)
+	structFlagRequireNoProse   int32 = 1 << 18 // also suppress when Dim2xSuppressProse > 0
+	structFlagFormOnly         int32 = 1 << 19 // requires LocQuery or httpForm ('+' decoded as space)
+	structFlagPathOnly         int32 = 1 << 20 // requires LocPath (leading '/' stripped before Base64)
+)
+
 type payloadSubIDs struct {
-	uriAuth        ragel.SubMachineID
-	uriRedir       ragel.SubMachineID
-	regexDef       ragel.SubMachineID
-	configLog      ragel.SubMachineID
-	shortShellTail ragel.SubMachineID
-	docCtx         ragel.SubMachineID
-	regionGrams    ragel.SubMachineID
+	uriAuth            ragel.SubMachineID
+	uriRedir           ragel.SubMachineID
+	regexDef           ragel.SubMachineID
+	configLog          ragel.SubMachineID
+	shortShellTail     ragel.SubMachineID
+	docCtx             ragel.SubMachineID
+	regionGrams        ragel.SubMachineID
+	descriptorLiteral  ragel.SubMachineID
+	qualifiedLabel     ragel.SubMachineID
+	quantityLabel      ragel.SubMachineID
+	scalarStream       ragel.SubMachineID
+	scalarProveRare    ragel.SubMachineID
+	scalarDecodedProve ragel.SubMachineID
+	scalarBase64Prove  ragel.SubMachineID
+	morphemeIsland     ragel.SubMachineID
+	structCold         ragel.SubMachineID
+	wireB64Cold        ragel.SubMachineID
 }
 
 type payloadDFAIDs struct {
@@ -59,29 +110,11 @@ type payloadDFAIDs struct {
 	arithParen ragel.DFAID
 }
 
-func trackHasByte(sc *ragel.Scratch, tr ragel.TrackKind, b byte) bool {
-	if tr == ragel.TrackDecoded {
-		return (sc.Stats.NormByteMask[b>>6] & (uint64(1) << (b & 63))) != 0
-	}
-	return (sc.Stats.RawByteMask[b>>6] & (uint64(1) << (b & 63))) != 0
-}
-
 func trackTrimStats(st *ragel.StreamStats, isDec bool) *ragel.TrackTrimStats {
 	if isDec {
 		return &st.NormTrim
 	}
 	return &st.RawTrim
-}
-
-func trackCharCounts(st *ragel.StreamStats, isDec bool) (alphas, digits, vowels, blanks, spaces, newlines, slashes, highBytes, symbols int, validUTF8 bool) {
-	if isDec {
-		return st.NormAlphas, st.NormDigits, st.NormVowels, st.NormBlanks, st.NormSpaces, st.NormNewlines, st.NormSlashes, st.NormHighBytes, st.NormSymbols, st.NormValidUTF8
-	}
-	blanks = st.Spaces - st.WeirdSpaces
-	if blanks < 0 {
-		blanks = 0
-	}
-	return st.Alphas, st.Digits, st.Vowels, blanks, st.Spaces, int(st.Freq['\n']), st.Slashes, st.HighBytes, st.Symbols, st.HighBytes == 0 || st.ValidUTF8
 }
 
 // A literal on a completed track can be rejected from its alphabet

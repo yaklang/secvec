@@ -12,6 +12,10 @@ func (m *Model) predictBatchViaC(_ []PVec2x, _ []Prediction, _ []byte, _ []uintp
 	panic("cgo inference unavailable")
 }
 
+func (m *Model) predictKeyBatch(_ []PVec2x, _ []Prediction, _ [][]uint16) {
+	panic("cgo inference unavailable")
+}
+
 type cFastVerdict struct {
 	maxSim          float32
 	maxProtoClass   int
@@ -31,7 +35,7 @@ func (cm *cFastModel) runCFusedFastVerdict(_ []float32, _ int, _ []byte, _ *[64]
 	return cFastVerdict{}, false
 }
 
-func (cm *cFastModel) runCFusedObserved(_ []float32, _ int, _ []byte, _ *[64]float32, _ *familyTrace, _ []ClassEntry) (cFastVerdict, bool) {
+func (cm *cFastModel) runCFusedObserved(_ []float32, _ int, _ *lexicalSignal, _ *[64]float32, _ *familyTrace, _ []ClassEntry) (cFastVerdict, bool) {
 	return cFastVerdict{}, false
 }
 
@@ -105,3 +109,5 @@ func runCV3TrainChunk(
 ) {
 	runGoV3TrainChunk(p, g, sampleIdxs, allX, allTargets, allHardNeg, allSoftTargets)
 }
+
+func (*cFastModel) lexicalTables() LexicalTables { return LexicalTables{} }

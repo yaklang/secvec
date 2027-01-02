@@ -1,6 +1,10 @@
 package secvec
 
-import "net/netip"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+	"net/netip"
+)
 
 // A DNS label can describe an address without being the authority
 // itself. Require two distinct encoded candidates or a resolution marker
@@ -39,7 +43,7 @@ func resolutionPair(host []byte) bool {
 			}
 		}
 		last = netip.Addr{}
-		if len(label) > 0 && len(label) <= 3 && decimalWord(label) {
+		if len(label) > 0 && len(label) <= 3 && fieldplan.TokenUnit(label).HasAny(fieldplan.UnitDecimal) {
 			v := 0
 			for _, c := range label {
 				v = v*10 + int(c-'0')
@@ -161,15 +165,15 @@ func internalResolutionPath(path []byte) bool {
 	return p.valid && (p.scope == ipScopeLoopback || p.scope == ipScopePrivate || p.scope == ipScopeMetadata)
 }
 
-// An internal service namespace is meaningful with its control-plane
-// port or management route, not where a label merely contains a keyword.
-func serviceAuthority(auth, path []byte) bool {
-	host, port, explicit := takeOperand(auth, ':')
-	if explicit && !connectionPort(port) {
+func projectedService(auth, path []byte, h *ragel.HostFacts) bool {
+	explicit := h.Colon >= 0
+	if !h.Qualified || h.Rooted || explicit && (!h.DecimalPort || h.PaddedPort) {
 		return false
 	}
-	if !qualifiedName(host) {
-		return false
+	host := auth[:h.NameEnd]
+	var port []byte
+	if explicit {
+		port = auth[h.Colon+1:]
 	}
 	if isSSRFRebindingOrInternalServiceHost(auth) || resolutionPair(host) || leadingHexLoopbackRebind(host) {
 		return true

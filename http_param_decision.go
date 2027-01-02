@@ -24,11 +24,12 @@ func (e *Engine) AnalyzeHTTPWithParamModel(rawReq, rawResp []byte, meta FlowMeta
 		return HTTPParamReport{Legacy: legacy, Alert: legacy.RequestVerdict.IsAttack || legacy.TopPayload.IsAttack || len(legacy.ParamHits) > 0}
 	}
 	w := paramViewsPool.Get().(*httpParamViews)
+	w.source = pairedParameter
 	w.fields = w.fields[:0]
 	w.out = w.out[:0]
-	fd := dissectHTTPOwned(rawReq, rawResp, meta, w)
-	legacy := e.analyzeDissection(rawReq, rawResp, meta, nil, fd, w.fields)
+	legacy := e.analyzeRequest(rawReq, rawResp, meta, nil, w)
 	result := m.assess(legacy, w)
+	w.source = valueParameter
 	paramViewsPool.Put(w)
 	return result
 }

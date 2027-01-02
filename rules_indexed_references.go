@@ -28,18 +28,27 @@ func (m *docContextModule) indexedReferences(b *ragel.Builder) {
 	// No captured text outlives this callback. A negative count is sticky.
 	count := b.Slot("linked_ordinal")
 	m.spec.slots.linkedOrdinal = count
+	refID := b.RegisterTrackState("indexed_ref_label", false, func() ragel.TrackState {
+		return &indexedRefState{}
+	})
+	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, func(c *ragel.ActionCtx) {
+		c.EnterSubMachine(refID)
+		s := c.TrackState(refID).(*indexedRefState)
+		if c.MatchEnd() == len(open)+1 {
+			s.kind = 2 // list
+		} else {
+			s.kind = 1 // object
+		}
+	}, open, "["+open)
 	b.OnMatch(b.Lit(index), func(c *ragel.ActionCtx) {
 		if c.Track() != ragel.TrackRaw || c.MatchStart() < len(open)+4 {
 			return
 		}
-		data := c.RawInput()
-		first := len(open)
-		list := data[0] == '['
-		if list {
-			first++
-		} else if data[0] != '{' {
+		s := c.TrackState(refID).(*indexedRefState)
+		if s.kind == 0 {
 			return
 		}
+		list := s.kind == 2
 		next := c.Slot(count) + 1
 		if next <= 0 || next > maxLinkedItems {
 			return
@@ -50,8 +59,7 @@ func (m *docContextModule) indexedReferences(b *ragel.Builder) {
 			i--
 		}
 		label := prev[i+1:]
-		end := first + len(label)
-		if i < 0 || len(label) < 4 || end >= len(data) || data[end] != '"' || string(data[first:end]) != string(label) {
+		if i < 0 || len(label) < 4 || !s.closed || len(label) != int(s.labelLen) || string(s.label[:s.labelLen]) != string(label) {
 			c.SetSlot(count, -1)
 			return
 		}
@@ -71,33 +79,29 @@ func (m *docContextModule) indexedReferences(b *ragel.Builder) {
 	})
 }
 
-const maxLinkedItems = 64
-
-// The number of complete, disjoint hits must match the number of
-// independently placed discriminators. An extra class token, partial
-// chain or other evidence anywhere in the region invalidates the proof.
-func indexedReferences(sc *ragel.Scratch, e *payloadRulesEngine) bool {
-	const tr = ragel.TrackRaw
-	f, id := &e.flags, e.ids.deserJavaJSON
-	one, many := sc.TrackHasFlag(tr, f.indexedRef), sc.TrackHasFlag(tr, f.indexedList)
-	if !one && !many {
-		return false
-	}
-	st := &sc.Stats
-	if st.HasDecoded || st.B64Len != 0 || st.Ctrls != 0 || st.NullBytes != 0 || st.HighBytes != 0 ||
-		st.HasFences || st.RawBracketImb != 0 || st.LexUnclosedQuote || st.CommentHits != 0 ||
-		sc.TrackActiveChainMask(tr) != uint64(1)<<id || sc.HasFlag(f.hardFastjsonPkg) || sc.HasFlag(f.hardJavaSorted) ||
-		sc.HasFlag(f.javaSerMagic) || sc.HasFlag(f.oastCanaryHost) || sc.HasFlag(f.highRiskSSRF) || sc.HasFlag(f.internalSSRFHost) ||
-		sc.HasFlag(f.highRiskFile) || sc.HasFlag(f.commandAction) || sc.HasFlag(f.tmplDelims) || sc.HasFlag(f.hardXSS) {
-		return false
-	}
-	n := sc.TrackSlot(tr, e.slots.linkedOrdinal)
-	if n < 1 || n > maxLinkedItems || (n == 1) != one ||
-		int32(sc.TrackChainHits(tr, id)) != n || int32(sc.TrackUnfencedHits(tr, id)) != n {
-		return false
-	}
-	pos, ok := sc.TrackChainPositions(tr)
-	const lenTypeToken = int32(len(`"@type"`))
-	return ok && !pos.Incomplete && pos.Count == uint32(n) && pos.Disjoint == pos.Count &&
-		pos.FirstTo-pos.FirstFrom == lenTypeToken && pos.LastTo-pos.LastFrom == lenTypeToken
+type indexedRefState struct {
+	kind     uint8
+	labelLen uint8
+	closed   bool
+	label    [49]byte
 }
+
+func (s *indexedRefState) Reset()                 { *s = indexedRefState{} }
+func (s *indexedRefState) OnEOF(*ragel.ActionCtx) {}
+func (s *indexedRefState) Step(_ *ragel.ActionCtx, b byte) bool {
+	if s.closed {
+		return false
+	}
+	if b == '"' {
+		s.closed = true
+		return false
+	}
+	if int(s.labelLen) >= len(s.label) {
+		return false
+	}
+	s.label[s.labelLen] = b
+	s.labelLen++
+	return true
+}
+
+const maxLinkedItems = 64

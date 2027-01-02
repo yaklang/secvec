@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 // A call operator can put a quoted name into command position. Read
 // only the name and its one complete argument. Never evaluate text,
 // substitute variables, or let a literal supply a missing delimiter.
@@ -24,7 +26,7 @@ func nativeExpression(b []byte) bool {
 		return false
 	}
 	if value, rest, ok := nativeLiteral(body); ok {
-		return len(rest) == 0 && (nativeStatus(value) || shellOperation(value))
+		return len(rest) == 0 && (nativeStatus(value) || fieldplan.TokenUnit(value).HasAny(fieldplan.UnitOperation))
 	}
 	// An expression read from a remote document must have a matching
 	// constructor, member, and argument. An object name alone is data.
@@ -91,7 +93,7 @@ func assignedTransfer(b []byte) bool {
 	}
 	name, rhs, assigned := takeOperand(b[1:], '=')
 	name, rhs = trimScalar(name), trimScalar(rhs)
-	if !assigned || !variableName(name) || len(rhs) < 3 || rhs[0] != '\'' && rhs[0] != '"' {
+	if !assigned || !fieldplan.TokenUnit(name).HasAny(fieldplan.UnitVariable) || len(rhs) < 3 || rhs[0] != '\'' && rhs[0] != '"' {
 		return false
 	}
 	uri, tail, closed := takeOperand(rhs[1:], rhs[0])
@@ -126,5 +128,5 @@ func assignedTransfer(b []byte) bool {
 	if opt, v := programWord(program); eqFoldASCII(opt, "-FilePath") {
 		program = v
 	}
-	return nativeName(program) || nativePath(program)
+	return fieldplan.TokenUnit(program).HasAny(fieldplan.UnitNativeName | fieldplan.UnitNativePath)
 }

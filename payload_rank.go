@@ -85,16 +85,16 @@ func (m *Model) DetectPayloadWithRank(raw []byte, ranker *PayloadRankModel) (Pay
 	if ranker == nil || len(ranker.forests) == 0 {
 		return PayloadDetection{Review: true, Incomplete: true}, PayloadRank{}, errors.New("secvec: payload ranking model required")
 	}
-	var candidates payloadRankCandidates
+	var candidates PayloadRankSelection
 	o := payloadStructureObserver{
-		options: ranker.options(),
+		options: ranker.SyntaxOptions(),
 		rank:    &candidates,
 	}
 	r, err := m.detectPayload(raw, ContentOff, nil, nil, &o)
 	if err != nil || r.Incomplete || r.Segments == 0 {
 		return r, PayloadRank{}, err
 	}
-	aux, err := candidates.score(r.Evidence.Index, ranker)
+	aux, err := candidates.Score(r.Evidence.Index, ranker)
 	return r, aux, err
 }
 
@@ -105,16 +105,26 @@ type payloadRankSegment struct {
 	x                     [payloadRoleWidth]float32
 }
 
-// The document's interpretation can change after the current segment.
-// Keep a snapshot for each still-possible winner. Each snapshot owns
-// its coordinates, independent of the number of segments seen.
-type payloadRankCandidates struct {
+// PayloadRankSelection owns the projected coordinates of the most recent
+// segment and up to two provisional document winners. Its zero value starts
+// a new document. Use a separate selection per concurrent document.
+type PayloadRankSelection struct {
 	plain, source payloadRankSegment
 	current       payloadRankSegment
 	limited       int
 }
 
-func (p *payloadRankCandidates) observe(index int, s *PayloadStructure) {
+// Reset drops all candidates and coverage counters between documents.
+func (p *PayloadRankSelection) Reset() { *p = PayloadRankSelection{} }
+
+// Observe records the next segment from DetectPayloadWithStructure. Use
+// increasing zero-based indices and the rank model's SyntaxOptions. A
+// missing segment cannot be scored. The input is not retained.
+func (p *PayloadRankSelection) Observe(index int, s *PayloadStructure) {
+	if s == nil || index < 0 {
+		p.current = payloadRankSegment{}
+		return
+	}
 	q := &p.current
 	q.index, q.offset, q.length = index, s.Offset, s.Length
 	q.syntax = detectionSyntax(&s.Structure)
@@ -132,21 +142,24 @@ func (p *payloadRankCandidates) observe(index int, s *PayloadStructure) {
 	copy(q.x[88:payloadRankWidth], s.Structure.Sequence[:])
 }
 
-func (p *payloadRankCandidates) retain(doc *payloadDocument) {
-	if doc.plain.result.Evidence.Index == p.current.index {
+// Retain snapshots the current segment if it wins either interpretation.
+// A negative index means no new winner for that interpretation.
+func (p *PayloadRankSelection) Retain(plain, source int) {
+	if plain == p.current.index {
 		p.plain = p.current
 	}
-	if doc.source.result.Evidence.Index == p.current.index {
+	if source == p.current.index {
 		p.source = p.current
 	}
 }
 
-func payloadRankOptions() ragel.SyntaxOptions {
-	return ragel.SyntaxOptions{Languages: ragel.SyntaxAll, IncludeBase64: true, Sequence: true}
-}
-
-func (m *PayloadRankModel) options() ragel.SyntaxOptions {
-	o := payloadRankOptions()
+// SyntaxOptions returns the projections required by this model. A nil
+// or uninitialized model requests no syntax and cannot score a segment.
+func (m *PayloadRankModel) SyntaxOptions() ragel.SyntaxOptions {
+	if m == nil || len(m.forests) == 0 {
+		return ragel.SyntaxOptions{}
+	}
+	o := ragel.SyntaxOptions{Languages: ragel.SyntaxAll, IncludeBase64: true, Sequence: true}
 	if m.forests[0].width == payloadRoleWidth {
 		o.InnerLanguages = ragel.SyntaxAll
 		o.MarkupRelations, o.SQLRelations = true, true
@@ -154,21 +167,24 @@ func (m *PayloadRankModel) options() ragel.SyntaxOptions {
 	return o
 }
 
-func (p *payloadRankCandidates) winner(winner int) *payloadRankSegment {
-	q := &p.current
-	if q.index != winner {
-		q = &p.plain
-		if q.index != winner {
-			q = &p.source
+func (p *PayloadRankSelection) winner(winner int) *payloadRankSegment {
+	// Index zero is a valid segment and also the zero value of an
+	// unfilled slot. Check each slot's length before matching its index.
+	for _, q := range [...]*payloadRankSegment{&p.current, &p.plain, &p.source} {
+		if q.index == winner && q.length > 0 {
+			return q
 		}
 	}
-	if q.index != winner || q.length <= 0 {
-		return nil
-	}
-	return q
+	return nil
 }
 
-func (p *payloadRankCandidates) score(winner int, model *PayloadRankModel) (PayloadRank, error) {
+// Score reads only the stored coordinates of the selected segment. Missing
+// observations and invalid models produce an error and no ranking. Score
+// never changes the underlying detection or interprets the original text.
+func (p *PayloadRankSelection) Score(winner int, model *PayloadRankModel) (PayloadRank, error) {
+	if model == nil || len(model.forests) == 0 {
+		return PayloadRank{}, errors.New("secvec: payload ranking model required")
+	}
 	q := p.winner(winner)
 	if q == nil || q.x[88+92] != 1 || model.forests[0].width == payloadRoleWidth && !q.roles {
 		return PayloadRank{}, errors.New("secvec: missing payload rank observation")

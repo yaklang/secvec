@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strings"
 	"sync"
-	"unsafe"
+
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // ChainPolicy controls how stages in a serial Chain short-circuit or cascade across resolutions.
@@ -191,29 +191,32 @@ func (c *Chain) Append(stage Stage) {
 // FastScalarGate and high-confidence 64d Stage-1 verdicts short-circuit immediately (unless Tier-2
 // benign suppressors require 128d context arbitration), without ever scanning the payload twice!
 func (c *Chain) RunPayload(raw []byte) (PVec, ChainVerdict) {
-	p2 := EmbedPayload2x(raw)
+	var signal lexicalSignal
+	p2, keys, extension := c.payloadColumns(raw, &signal)
 	p1 := p2.ToPVec()
 	if len(c.Stages) == 0 {
 		return p1, ChainVerdict{}
 	}
-	return p1, c.runSlice(p2[:], raw)
+	return p1, c.runAcquired(p2[:], keys, extension)
 }
 
 // RunPayloadFast executes single-pass PVec2x embedding and zero-allocation fast cascade verdict,
 // returning direct CWE, Chinese name/description, Confidence, Credibility, and Tier without TopK/TopDrivers.
 func (c *Chain) RunPayloadFast(raw []byte) (PVec, Prediction) {
-	p2 := EmbedPayload2x(raw)
+	var signal lexicalSignal
+	p2, keys, extension := c.payloadColumns(raw, &signal)
 	p1 := p2.ToPVec()
 	if len(c.Stages) == 0 {
 		return p1, Prediction{IsOOD: true, Tier: TierBenign}
 	}
-	return p1, c.runSliceFast(p2[:], raw)
+	return p1, c.runAcquiredFast(p2[:], keys, extension)
 }
 
 // RunPayload2x embeds raw payload bytes into PVec2x and runs the serial Chain.
 func (c *Chain) RunPayload2x(raw []byte) (PVec2x, ChainVerdict) {
-	p2 := EmbedPayload2x(raw)
-	return p2, c.runSlice(p2[:], raw)
+	var signal lexicalSignal
+	p2, keys, extension := c.payloadColumns(raw, &signal)
+	return p2, c.runAcquired(p2[:], keys, extension)
 }
 
 // RunVec evaluates a 64d PVec serially across stages (v1 compatible).
@@ -242,6 +245,11 @@ func (c *Chain) RunSliceFast(rawVec []float32) Prediction {
 }
 
 func (c *Chain) runSliceFast(rawVec []float32, payload []byte) Prediction {
+	var signal lexicalSignal
+	keys, ext := c.independentKeys(payload, &signal)
+	return c.runAcquiredFast(rawVec, keys, ext)
+}
+func (c *Chain) runAcquiredFast(rawVec []float32, keys *lexicalSignal, ext []byte) Prediction {
 	if len(c.Stages) == 0 {
 		return Prediction{IsOOD: true, Tier: TierBenign}
 	}
@@ -253,7 +261,7 @@ func (c *Chain) runSliceFast(rawVec []float32, payload []byte) Prediction {
 		var wantStop bool
 		switch s := st.(type) {
 		case *ModelStage:
-			pred, wantStop = s.evaluateSliceCore(rawVec, payload, false)
+			pred, wantStop = s.evaluateAcquired(rawVec, keys, ext, false)
 		case FastScalarGate:
 			pred, wantStop = s.EvaluateSliceFast(rawVec)
 		case *FastScalarGate:
@@ -285,6 +293,11 @@ func (c *Chain) RunSlice(rawVec []float32) ChainVerdict {
 }
 
 func (c *Chain) runSlice(rawVec []float32, payload []byte) ChainVerdict {
+	var signal lexicalSignal
+	keys, ext := c.independentKeys(payload, &signal)
+	return c.runAcquired(rawVec, keys, ext)
+}
+func (c *Chain) runAcquired(rawVec []float32, keys *lexicalSignal, ext []byte) ChainVerdict {
 	var out ChainVerdict
 	if len(c.Stages) == 0 {
 		return out
@@ -296,7 +309,7 @@ func (c *Chain) runSlice(rawVec []float32, payload []byte) ChainVerdict {
 		var pred Prediction
 		var wantStop bool
 		if ms, ok := st.(*ModelStage); ok {
-			pred, wantStop = ms.evaluateSliceCore(rawVec, payload, true)
+			pred, wantStop = ms.evaluateAcquired(rawVec, keys, ext, true)
 		} else {
 			pred, wantStop = st.EvaluateSlice(rawVec)
 		}
@@ -524,32 +537,72 @@ func (e *Engine) AnalyzeHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowAnalysis
 	return e.AnalyzeFullStack(rawReq, rawResp, meta, nil)
 }
 
-func skipHTTPParam(p *ParamSlot) bool {
-	return p.Location == LocHeader && p.Name == "user-agent" && !strings.ContainsAny(p.Value, "'\"${}<>;|`%\\")
+func excludeClient(p *ParamSlot) bool {
+	return p.Location == LocHeader && p.Name == "user-agent" && !vecplan.ReadHeaderCues(p.Value).Client()
+}
+
+// RunFieldFast predicts a single already projected field, retaining the
+// lexical input for model heads that use it.
+func (c *Chain) RunFieldFast(field *ParamSlot) Prediction {
+	if c == nil || field == nil {
+		return Prediction{IsOOD: true, Tier: TierBenign}
+	}
+	return c.runSliceFast(field.Vec2x[:], []byte(field.Value))
+}
+
+// ScreenHTTPFields evaluates a batch of projected values in source order.
+// A false return means the chain cannot be batched and no callbacks ran.
+// Excluded metadata is explicitly marked. No pooled storage is returned.
+func (c *Chain) ScreenHTTPFields(fields []ParamSlot, emit func(index int, admitted bool, verdict Prediction)) bool {
+	if c == nil {
+		return false
+	}
+	w := c.batchFields(fields)
+	if w == nil {
+		return false
+	}
+	defer w.release()
+	if emit != nil {
+		for i, v := range w.out {
+			emit(i, !w.excluded(i), v)
+		}
+	}
+	return true
+}
+
+func (w *httpScreenWorkspace) excluded(i int) bool {
+	return len(w.skipped) > 0 && w.skipped[i>>6]&(uint64(1)<<uint(i&63)) != 0
 }
 
 type httpScreenWorkspace struct {
+	skipped     []uint64
 	out, scores []Prediction
 	active      []int
 	vectors     []PVec2x
-	payload     []byte
-	ends        []uintptr
+	columns     fieldKeyRows
+	ordered     [][]uint16
 }
 
 var httpScreenPool = sync.Pool{New: func() any { return new(httpScreenWorkspace) }}
 
 func (w *httpScreenWorkspace) release() {
-	if cap(w.out) > 256 || cap(w.payload) > 1<<20 {
+	if cap(w.out) > 256 || cap(w.columns.arena) > 1<<19 {
 		return
 	}
 	clear(w.out)
 	clear(w.scores)
+	clear(w.ordered)
+	w.columns.reset(0)
 	httpScreenPool.Put(w)
 }
 
 // Batch only built-in, side-effect-free stages. Custom stages retain their
 // parameter-by-parameter execution order, including rich evaluation of hits.
-func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
+func (c *Chain) batchFields(params []ParamSlot) *httpScreenWorkspace {
+	return c.scoreColumns(params, nil)
+}
+
+func (c *Chain) scoreColumns(params []ParamSlot, columns *fieldKeyRows) *httpScreenWorkspace {
 	if len(params) < 2 || len(c.Stages) == 0 {
 		return nil
 	}
@@ -562,16 +615,35 @@ func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
 	}
 	w := httpScreenPool.Get().(*httpScreenWorkspace)
 	n := len(params)
+	if columns == nil {
+		columns = &w.columns
+		columns.reset(n)
+		if ordered, _ := c.headDemand(); ordered {
+			for i := range params {
+				columns.acquire(i, params[i].Value)
+			}
+		}
+	}
 	w.out = slices.Grow(w.out[:0], n)[:n]
 	w.scores = slices.Grow(w.scores[:0], n)[:n]
 	w.active = slices.Grow(w.active[:0], n)
 	w.vectors = slices.Grow(w.vectors[:0], n)
 	out, active, vectors := w.out, w.active, w.vectors
+	// Admission belongs to the field identity, including duplicate values.
+	// Allocate an exclusion mask only for batches with omitted metadata.
+	w.skipped = w.skipped[:0]
 	for i := range params {
-		if !skipHTTPParam(&params[i]) {
-			active = append(active, i)
-			vectors = append(vectors, params[i].Vec2x)
+		if excludeClient(&params[i]) {
+			if len(w.skipped) == 0 {
+				words := (n + 63) / 64
+				w.skipped = slices.Grow(w.skipped, words)[:words]
+				clear(w.skipped)
+			}
+			w.skipped[i>>6] |= uint64(1) << uint(i&63)
+			continue
 		}
+		active = append(active, i)
+		vectors = append(vectors, params[i].Vec2x)
 	}
 	scores := w.scores[:len(active)]
 	for _, st := range c.Stages {
@@ -588,14 +660,13 @@ func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
 				_, builtin := ms.Model.lexical.(*quantizedLexical)
 				batchModel = builtin && ms.Model.canFuseFastVerdicts()
 				if batchModel {
-					// Pass disjoint Go strings to C through one pointer-free,
-					// reusable byte arena. Empty slots retain vector calibration.
-					w.payload, w.ends = w.payload[:0], w.ends[:0]
-					for _, i := range active {
-						w.payload = append(w.payload, params[i].Value...)
-						w.ends = append(w.ends, uintptr(len(w.payload)))
+					// Send only the keys for the current survivors. The
+					// original slot indexes survive stage compaction.
+					w.ordered = slices.Grow(w.ordered[:0], n)[:n]
+					for j, i := range active {
+						w.ordered[j] = columns.rows[i]
 					}
-					ms.Model.predictBatchViaC(vectors, scores, w.payload, w.ends)
+					ms.Model.predictKeyBatch(vectors, scores, w.ordered[:len(active)])
 				}
 			}
 		}
@@ -607,7 +678,10 @@ func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
 				v = scores[j]
 				stop = ms.fastStop(vectors[j][:], v)
 			} else if isModel {
-				v, stop = ms.evaluateSliceCore(vectors[j][:], ms.Model.httpParamBytes(params[i].Value), false)
+				var signal lexicalSignal
+				ordered := ms.Model.usesOrderedKeys()
+				keys, ext := columns.observation(i, params[i].Value, ordered, !ordered, &signal)
+				v, stop = ms.evaluateAcquired(vectors[j][:], keys, ext, false)
 			} else {
 				v, stop = (FastScalarGate{}).EvaluateSliceFast(vectors[j][:])
 			}
@@ -632,15 +706,6 @@ func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
 		}
 	}
 	return w
-}
-
-// A custom projector may retain or modify its input. Only pass immutable
-// string storage to the built-in read-only projector.
-func (m *Model) httpParamBytes(value string) []byte {
-	if _, ok := m.lexical.(*quantizedLexical); ok {
-		return unsafe.Slice(unsafe.StringData(value), len(value))
-	}
-	return []byte(value)
 }
 
 // A custom projector needs owned input, even in a mixed chain. Leave
@@ -669,28 +734,48 @@ func (c *Chain) httpLexicalModel() (model *Model, builtIn bool) {
 // AnalyzeFullStack runs the complete 3-tier CascadeFunnel across L7 Payload (64d),
 // HTTP Application Context (128d PVec2x), and Transport/TLS/Session/Raw-Protocol (256d PVec4x).
 func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *WireInput) FlowAnalysisReport {
-	fd := DissectHTTP(rawReq, rawResp, meta)
-	return e.analyzeDissection(rawReq, rawResp, meta, wire, fd, nil)
+	return e.analyzeRequest(rawReq, rawResp, meta, wire, nil)
 }
 
-func (e *Engine) analyzeDissection(rawReq, rawResp []byte, meta FlowMeta, wire *WireInput, fd FlowDissection, fields []httpFieldMeta) FlowAnalysisReport {
+func (e *Engine) analyzeRequest(rawReq, rawResp []byte, meta FlowMeta, wire *WireInput, views *httpParamViews) FlowAnalysisReport {
+	var keys *parameterKeys
+	if e.PayloadChain != nil {
+		if enabled, _ := e.PayloadChain.headDemand(); enabled {
+			keys = parameterKeysPool.Get().(*parameterKeys)
+			keys.begin()
+			defer keys.release()
+		}
+	}
+	fd := dissectHTTPColumns(rawReq, rawResp, meta, views, keys)
+	var fields []httpFieldMeta
+	if views != nil {
+		fields = views.fields
+	}
+	var columns *fieldKeyRows
+	if keys != nil {
+		keys.complete(fd.Params)
+		columns = &keys.columns
+	}
 	rep := FlowAnalysisReport{Dissection: fd}
 
 	if e.PayloadChain != nil {
-		lexicalModel, builtIn := e.PayloadChain.httpLexicalModel()
-		paramBytes := func(p *ParamSlot) []byte {
-			if lexicalModel != nil {
-				return lexicalModel.httpParamBytes(p.Value)
-			}
-			return nil
-		}
-		rich := func(p *ParamSlot) Prediction { return e.PayloadChain.runSlice(p.Vec2x[:], paramBytes(p)).Final }
+		_, builtIn := e.PayloadChain.httpLexicalModel()
+		ordered, custom := e.PayloadChain.headDemand()
 		var bestAtk, bestBenignFast, bestEvalFast Prediction
 		bestBenignIdx, bestEvalIdx := -1, -1
 		hasAtk := false
-		batch := e.PayloadChain.screenHTTPParams(fd.Params)
+		batch := e.PayloadChain.scoreColumns(fd.Params, columns)
 		if batch != nil {
 			defer batch.release()
+		}
+		score := func(i int, rich bool) Prediction {
+			p := &fd.Params[i]
+			var signal lexicalSignal
+			keys, ext := columns.observation(i, p.Value, ordered, custom, &signal)
+			if rich {
+				return e.PayloadChain.runAcquired(p.Vec2x[:], keys, ext).Final
+			}
+			return e.PayloadChain.runAcquiredFast(p.Vec2x[:], keys, ext)
 		}
 		var metadata httpMetadata
 		mark := func(idx int, decision httpFieldDecision) {
@@ -700,7 +785,7 @@ func (e *Engine) analyzeDissection(rawReq, rawResp []byte, meta FlowMeta, wire *
 		}
 		for idx := range fd.Params {
 			p := &fd.Params[idx]
-			if skipHTTPParam(p) {
+			if batch != nil && batch.excluded(idx) || batch == nil && excludeClient(p) {
 				mark(idx, fieldExcluded)
 				continue
 			}
@@ -709,7 +794,7 @@ func (e *Engine) analyzeDissection(rawReq, rawResp []byte, meta FlowMeta, wire *
 			if batch != nil {
 				verdict = batch.out[idx]
 			} else {
-				verdict = e.PayloadChain.runSliceFast(p.Vec2x[:], paramBytes(p))
+				verdict = score(idx, false)
 			}
 			// Resolve typed HTTP values before ranking, so a rejected hit
 			// cannot reappear as the fallback TopPayload on a single field.
@@ -732,15 +817,11 @@ func (e *Engine) analyzeDissection(rawReq, rawResp []byte, meta FlowMeta, wire *
 				// during normal SSO/OAuth navigation). Still inspect Referer for all injection classes (SQLi/XSS/JNDI/CMDi/etc.),
 				// but suppress pure OpenRedirect hits on clean https:// Referers without OAST/spoof markers.
 				if p.Location == LocHeader && p.Name == "referer" && verdict.Label == ClassOpenRedirect &&
-					!strings.ContainsAny(p.Value, "'\"<>\\@") &&
-					!strings.Contains(strings.ToLower(p.Value), "evil.") &&
-					!strings.Contains(strings.ToLower(p.Value), "attacker.") &&
-					!strings.Contains(strings.ToLower(p.Value), "interact.sh") &&
-					!strings.Contains(strings.ToLower(p.Value), "oast.") {
+					!vecplan.ReadHeaderCues(p.Value).Navigation() {
 					mark(idx, fieldExcluded)
 					continue
 				}
-				fullVerdict := rich(p)
+				fullVerdict := score(idx, true)
 				mark(idx, fieldHit)
 				rep.ParamHits = append(rep.ParamHits, ParamHit{
 					Location: p.Location,
@@ -762,9 +843,9 @@ func (e *Engine) analyzeDissection(rawReq, rawResp []byte, meta FlowMeta, wire *
 		if hasAtk {
 			rep.TopPayload = bestAtk
 		} else if bestBenignIdx >= 0 {
-			rep.TopPayload = rich(&fd.Params[bestBenignIdx])
+			rep.TopPayload = score(bestBenignIdx, true)
 		} else if bestEvalIdx >= 0 {
-			rep.TopPayload = rich(&fd.Params[bestEvalIdx])
+			rep.TopPayload = score(bestEvalIdx, true)
 		} else if metadata.found {
 			meta := LookupClassMeta(ClassBenignStructured)
 			rep.TopPayload = Prediction{

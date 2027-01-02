@@ -1,8 +1,8 @@
 package secvec
 
 import (
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // The existing byte masks only admit a possible complete token. Case,
@@ -72,16 +72,15 @@ func hexTransferSize(n int, first byte) bool {
 // terminated, quote-bound relation with a matching learned family may be
 // reported. It can never be an HTTP blocking witness.
 func (trace *familyTrace) transferDecision(w *morpheme.Workspace, end uint32) (d islandDecision) {
-	b, kind := w.TextTransfer()
-	if kind == 0 || len(b) == 0 || uint32(len(b)) >= end {
+	if !w.ReduceTextTransfer(end) {
 		return d
 	}
-	var buf [morpheme.MaxTransferToken / 4 * 3]byte
-	n := copy(buf[:], b)
-	cfg := morpheme.DefaultConfig()
-	cfg.EnableDerivedView = false
-	w.Scan(buf[:n], cfg)
-	if w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
+	return trace.classifyTransfer(w, end)
+}
+
+// classifyTransfer only consumes the independently sealed narrower view.
+func (trace *familyTrace) classifyTransfer(w *morpheme.Workspace, end uint32) (d islandDecision) {
+	if w == nil || w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
 		return d
 	}
 	if seen, _ := w.DocumentFences(); seen {

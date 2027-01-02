@@ -2,24 +2,12 @@ package secvec
 
 import (
 	"bytes"
-	"math/bits"
+
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
 )
-
-// Discarding a document candidate is only safe when its citation
-// accounts for all the unfenced evidence. An active chain can also
-// represent an unfinished prefix, so check actual completions.
-func onlyDocumentHits(sc *ragel.Scratch, tr ragel.TrackKind, allowed uint64) bool {
-	for v := sc.TrackActiveChainMask(tr) &^ allowed; v != 0; v &= v - 1 {
-		if sc.TrackUnfencedHits(tr, ragel.ChainID(bits.TrailingZeros64(v))) > 0 {
-			return false
-		}
-	}
-	return true
-}
 
 // Capture only relevant literal positions on the raw track. Losing even
 // one position (including a ninth occurrence) disables disambiguation.
@@ -66,15 +54,15 @@ func (m *docContextModule) documentCitations(b *ragel.Builder) {
 		d.at[d.n] = uint16(i)
 		d.n++
 	}
-	b.OnMatch(b.Lit("$(which "), record)
-	b.OnMatch(b.LitI("case when "), record)
-	b.OnMatch(b.LitI("select"), func(c *ragel.ActionCtx) {
+	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardNotInFence(b.Lit("$(which "))), record)
+	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardNotInFence(b.LitI("case when "))), record)
+	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardNotInFence(b.GuardChainUnfencedHit(m.spec.ids.sqlSelectFrom, b.LitI("select")))), func(c *ragel.ActionCtx) {
 		if c.Track() == ragel.TrackRaw && !c.InCodeFence() {
 			d := c.TrackState(doc).(*docContextTrackState)
 			d.citations.query.observe(c.Scratch(), d.spec.ids.sqlSelectFrom, c.MatchStart())
 		}
 	})
-	b.OnMatch(b.Lit("}}}\""), func(c *ragel.ActionCtx) {
+	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardNotInFence(b.Lit("}}}\""))), func(c *ragel.ActionCtx) {
 		if c.Track() != ragel.TrackRaw || c.InCodeFence() || !formatArgument(c.Lookbehind(40)) {
 			return
 		}
@@ -105,150 +93,27 @@ func formatArgument(prefix []byte) bool {
 	return i < len(head) && i >= 3 && string(head[i-3:i]) == `"\\`
 }
 
-func (s *payloadStream) documentReference(p *Prediction, other uint64) bool {
-	sc, m, id := s.ws.sc, &s.sum, &s.engine.ids
-	st := &sc.Stats
-	if m.inCodeFence || m.needleFromDecoded || m.dominantChainID < 0 || st.HasFences || st.NullBytes != 0 ||
-		st.B64Len != 0 || st.BidiMarkHits != 0 || !st.ValidUTF8 || st.BytesTotal != len(s.bytes) {
-		return false
-	}
-	const raw = ragel.TrackRaw
-	c := ragel.ChainID(m.dominantChainID)
-	if (c == id.cmdWinPS || c == id.cmdShellExec) && other == 0 && sc.TrackHasFlag(raw, s.engine.flags.annotatedLiterals) {
-		return s.annotatedCommand(c)
-	}
-	switch c {
-	case id.sstiExprGadget, id.sstiReflect:
-		if st.HasDecoded || st.Freq[':']+st.Freq['='] == 0 ||
-			sc.TrackHasFlag(raw, s.engine.flags.templateOperand) || sc.TrackSlot(raw, s.engine.slots.arithProbeScore) > 0 {
-			return false
-		}
-		ctx, _ := sc.TrackSubState(raw, s.engine.subs.docCtx).(*docContextTrackState)
-		if ctx == nil {
-			return false
-		}
-		n := int(ctx.citations.formats)
-		return n >= 2 && st.QuotesDouble >= n*2 && n == int(sc.TrackUnfencedHits(raw, id.sstiReflect)) &&
-			int(sc.TrackUnfencedHits(raw, id.sstiExprGadget)) <= n &&
-			onlyDocumentHits(sc, raw, other|1<<id.sstiExprGadget|1<<id.sstiReflect)
-	case id.cmdShellExec, id.sqlErrorSys, id.sqlSelectFrom:
-		if st.HasDecoded || m.hardExploit || p.IsAttack && p.Label != ClassSQLi && p.Label != ClassCMDi {
-			return false
-		}
-	default:
-		return false
-	}
-	ctx, _ := sc.TrackSubState(raw, s.engine.subs.docCtx).(*docContextTrackState)
-	if ctx == nil {
-		return false
-	}
-	x := &ctx.citations
-	if x.n == 0 || int(x.n) > len(x.at) {
-		return false
-	}
-	commands := int(sc.TrackUnfencedHits(raw, id.cmdShellExec))
-	topics := int(sc.TrackUnfencedHits(raw, id.sqlErrorSys))
-	if commands+topics != int(x.n) {
-		return false
-	}
-	allowed := other | 1<<id.cmdShellExec | 1<<id.sqlErrorSys
-	if sql, ok := unfencedSpan(sc, raw, id.sqlSelectFrom); ok {
-		kw, found := unfencedSpan(sc, raw, id.sqlErrorSys)
-		return found && topics == 1 && commands == 0 && p.IsAttack && p.Label == ClassSQLi &&
-			onlyDocumentHits(sc, raw, allowed|1<<id.sqlSelectFrom) && x.query.references(s.bytes, kw, sql)
-	}
-	if !onlyDocumentHits(sc, raw, allowed) || m.docArticleSignal < .40 && x.n < 2 {
-		return false
-	}
-	for _, pos := range x.at[:x.n] {
-		a := int(pos)
-		if a >= len(s.bytes) {
-			return false
-		}
-		if s.bytes[a] == '$' {
-			if !inlineToolPath(s.bytes, a) {
-				return false
-			}
-			commands--
-		} else {
-			if !topicLine(s.bytes, a) {
-				return false
-			}
-			topics--
-		}
-	}
-	return commands == 0 && topics == 0
-}
+const (
+	docRefToolLookup = iota
+	docRefBold
+	docRefBullet
+	docRefBoldTick
+)
 
-// The glued command detector fires on a two-letter prefix. A lookup of
-// one tool as an option value in a closed inline example is a different
-// role. Exclude further shell operators or nested substitutions.
-func inlineToolPath(b []byte, start int) bool {
-	const lookup = "$(which "
-	if start < 5 || b[start-1] != ' ' || !bytes.HasPrefix(b[start:], []byte(lookup)) {
-		return false
+var docRefDelimPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{
+			{ID: docRefToolLookup, Text: "$(which "},
+			{ID: docRefBold, Text: "**"},
+			{ID: docRefBullet, Text: "- "},
+			{ID: docRefBoldTick, Text: "**`"},
+		},
+	})
+	if err != nil {
+		panic(err)
 	}
-	a := start - 2
-	for a >= 0 && start-a <= 48 && b[a] != '`' {
-		if !commandExampleByte(b[a]) {
-			return false
-		}
-		a--
-	}
-	if a < 0 || b[a] != '`' || a > 0 && !trimWSLUT[b[a-1]] || !isASCIIAlphaByte(b[a+1]) ||
-		b[start-4] != ' ' || b[start-3] != '-' || !isASCIIAlphaByte(b[start-2]) {
-		return false
-	}
-	i := start + len(lookup)
-	name := i
-	for i < len(b) && i-name < 32 && (isASCIIAlphaByte(b[i]) || jsonDigit(b[i]) || b[i] == '-') {
-		i++
-	}
-	if i == name || i >= len(b) || b[i] != ')' || !isASCIIAlphaByte(b[name]) {
-		return false
-	}
-	for i++; i < len(b) && i-name < 96; i++ {
-		if b[i] == '`' {
-			return true
-		}
-		if !commandExampleByte(b[i]) {
-			return false
-		}
-	}
-	return false
-}
-
-func commandExampleByte(c byte) bool {
-	return isASCIIAlphaByte(c) || jsonDigit(c) || c == ' ' || c == '-' || c == '_' || c == '.' || c == '/'
-}
-
-// A conditional keyword in a title or glossary entry has no operands.
-// Check both ends of the same line and reject operators and values.
-func topicLine(b []byte, a int) bool {
-	start := b[max(0, a-48):a]
-	if i := bytes.LastIndexByte(start, '\n'); i >= 0 {
-		start = start[i+1:]
-	} else if len(start) != a {
-		return false
-	}
-	end := b[a:min(len(b), a+64)]
-	if i := bytes.IndexByte(end, '\n'); i >= 0 {
-		end = end[:i]
-	} else if a+len(end) != len(b) {
-		return false
-	}
-	end = bytes.TrimSuffix(end, []byte{'\r'})
-	if !httpHasPrefixFold(end, "case when ") {
-		return false
-	}
-	end = end[len("case when "):]
-	if string(start) == "**" && bytes.HasSuffix(end, []byte("**")) {
-		end = end[:len(end)-2]
-	} else if !bytes.HasPrefix(start, []byte("- ")) || !plainCaption(start[2:]) {
-		return false
-	}
-	return plainCaption(end)
-}
+	return p
+}()
 
 func plainCaption(b []byte) bool {
 	letter := false
@@ -288,10 +153,18 @@ func (q earlierQuery) references(b []byte, keyword, query payloadSpan) bool {
 	label, rest := queryLine(b, keyword.from, query.to)
 	// A single example can include a separately quoted column label.
 	// Do not extend that interpretation to another statement.
-	if pair && bytes.Count(label, []byte("`"))%2 != 1 {
-		return false
+	if pair {
+		oddTicks := false
+		for _, c := range label {
+			if c == '`' {
+				oddTicks = !oddTicks
+			}
+		}
+		if !oddTicks {
+			return false
+		}
 	}
-	return bytes.HasPrefix(label, []byte("**")) && bytes.Contains(label, []byte("**`")) &&
+	return docRefDelimPlan.MatchPrefix(label)&(1<<docRefBold) != 0 && docRefDelimPlan.Scan(label)&(1<<docRefBoldTick) != 0 &&
 		len(rest) > 0 && bytes.IndexByte(rest, '`') == len(rest)-1
 }
 
@@ -305,7 +178,7 @@ func separateRead(b []byte, q payloadSpan) bool {
 		return false
 	}
 	if len(label) > 0 {
-		return len(label) >= 6 && bytes.HasPrefix(label, []byte("**")) && bytes.HasSuffix(label, []byte("**`")) &&
+		return len(label) >= 6 && docRefDelimPlan.MatchPrefix(label)&(1<<docRefBold) != 0 && docRefDelimPlan.MatchSuffix(label)&(1<<docRefBoldTick) != 0 &&
 			plainCaption(label[2:len(label)-3]) && len(rest) > 0 && rest[len(rest)-1] == '`'
 	}
 	if !httpHasPrefixFold(body, "select ") || !httpHasSuffixFold(body, " where ") || len(body) <= len("select  where ") {

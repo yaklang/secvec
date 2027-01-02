@@ -1,5 +1,9 @@
 package secvec
 
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
 // Only accept one transition between two complete productions. In
 // particular a final word, a path or a naked status label is not a pipe.
 func linkedCommandMasked(b []byte, m *[4]uint64) bool {
@@ -20,7 +24,7 @@ func linkedCommandMasked(b []byte, m *[4]uint64) bool {
 	case "set":
 		flag, positional := programWord(args)
 		cmd, slot, ok := takeOperand(positional, ';')
-		if !ok || string(flag) != "--" || !shellOperation(trimScalar(cmd)) {
+		if !ok || string(flag) != "--" || !fieldplan.TokenUnit(trimScalar(cmd)).HasAny(fieldplan.UnitOperation) {
 			return false
 		}
 		switch string(trimScalar(slot)) {
@@ -61,22 +65,22 @@ func linkedCommandMasked(b []byte, m *[4]uint64) bool {
 	src, dst = trimScalar(src), trimScalar(dst)
 	// An isolated field name is not a pipeline. Both sides must be
 	// complete operations in the same (possibly folded) view.
-	if shellOperation(src) && templateOperation(dst) != "" {
+	if fieldplan.TokenUnit(src).HasAny(fieldplan.UnitOperation) && templateOperation(dst) != "" {
 		return true
 	}
 	filter, options := programWord(dst)
 	switch {
 	case string(programBase(filter)) == "base64":
-		return len(options) == 0 && shellOperation(src)
+		return len(options) == 0 && fieldplan.TokenUnit(src).HasAny(fieldplan.UnitOperation)
 	case eqFoldASCII(filter, "findstr") || eqFoldASCII(filter, "find"):
-		if launchExecutable(op) != "windows" || !completeLaunchBytes(src) {
+		if fieldplan.ProgramClass(op) != "windows" || !completeLaunchBytes(src) {
 			return false
 		}
 		flag, key := programWord(options)
 		if eqFoldASCII(flag, "/i") || eqFoldASCII(flag, "/v") {
 			options = key
 		}
-		return nativeName(unquoteOperand(options))
+		return fieldplan.TokenUnit(unquoteOperand(options)).HasAny(fieldplan.UnitNativeName)
 	case string(programBase(filter)) == "tclsh" && len(options) == 0:
 		prog, arg := programWord(src)
 		if string(programBase(prog)) != "echo" {
@@ -121,7 +125,7 @@ func assembledFile(w []byte) bool {
 			return false
 		}
 	}
-	return quote == 0 && (accessFile(out[:n]) || string(out[:n]) == "/etc/hosts")
+	return quote == 0 && (fieldplan.TokenUnit(out[:n]).HasAny(fieldplan.UnitAccess) || string(out[:n]) == "/etc/hosts")
 }
 
 // With no explicit output option the local name comes from the last
@@ -132,7 +136,7 @@ func transferredScript(args []byte) bool {
 		return false
 	}
 	tool, name := programWord(trimScalar(next))
-	if launchExecutable(tool) != "shell" || string(programBase(tool)) == "su" || !nativeName(name) {
+	if fieldplan.ProgramClass(tool) != "shell" || string(programBase(tool)) == "su" || !fieldplan.TokenUnit(name).HasAny(fieldplan.UnitNativeName) {
 		return false
 	}
 	url = trimScalar(url)
@@ -159,7 +163,7 @@ func nativeEscapedLaunch(op, args []byte) bool {
 		b[n] = op[i]
 		n++
 	}
-	if launchExecutable(b[:n]) != "windows" {
+	if fieldplan.ProgramClass(b[:n]) != "windows" {
 		return false
 	}
 	b[n] = ' '
@@ -172,8 +176,11 @@ func nativeEscapedLaunch(op, args []byte) bool {
 // x=';id';$x or x="id";${x} where a single variable is assigned a quoted
 // shell operation and immediately expanded in command position.
 func assignedVariableExec(b []byte) bool {
-	eq := findByte(b, '=')
-	if eq < 1 || eq > 24 || eq+5 >= len(b) || !isASCIIAlphaByte(b[0]) {
+	if len(b) < 7 || !isASCIIAlphaByte(b[0]) {
+		return false
+	}
+	eq := findByte(b[:min(len(b), 26)], '=')
+	if eq < 1 || eq > 24 || eq+5 >= len(b) {
 		return false
 	}
 	varName := b[:eq]
@@ -210,5 +217,5 @@ func assignedVariableExec(b []byte) bool {
 	if len(val) > 0 && (val[0] == ';' || val[0] == '|' || val[0] == '&') {
 		val = trimScalar(val[1:])
 	}
-	return shellOperation(val) || completeLaunchBytes(val)
+	return fieldplan.TokenUnit(val).HasAny(fieldplan.UnitOperation) || completeLaunchBytes(val)
 }

@@ -24,11 +24,11 @@ type HTMLAttributeEvidence struct {
 	RawTag, RawName, RawValue, RawCall [2]uint32
 }
 
-func (p *StructureProjection) projectHTMLAttributes(sc *ragel.Scratch, field *ragel.FieldSyntax, a *ragel.HTMLAttributeSet) {
+func (p *StructureProjection) projectHTMLAttributes(facts *ragel.SyntaxFacts, field *ragel.FieldSyntax, a *ragel.HTMLAttributeSet) {
 	v := &p.HTMLAttributes
 	v.View = p.FieldView()
 	if v.View == StructureField {
-		a = sc.FieldHTMLAttributes()
+		a = facts.Field.Attributes.Copy()
 		if a == nil {
 			return
 		}
@@ -55,20 +55,20 @@ func (p *StructureProjection) projectHTMLAttributes(sc *ragel.Scratch, field *ra
 		}
 		x := &v.Evidence[v.Retained]
 		x.Span = a.Spans[i]
-		x.project(sc, field, v.View)
+		x.project(facts, field, v.View)
 		v.Retained++
 		v.Omitted--
 	}
 }
 
-func (e *HTMLAttributeEvidence) project(sc *ragel.Scratch, field *ragel.FieldSyntax, view StructureTrack) {
+func (e *HTMLAttributeEvidence) project(facts *ragel.SyntaxFacts, field *ragel.FieldSyntax, view StructureTrack) {
 	x := &e.Span
 	var mapped [4][2]uint32
 	for j, span := range [4][2]uint32{{x.TagFrom, x.TagTo}, {x.NameFrom, x.NameTo}, {x.From, x.To}, {x.FirstCall.From, x.FirstCall.To}} {
 		if span[0] == span[1] {
 			continue
 		}
-		from, to := syntaxSource(sc, field, view, span[0], span[1])
+		from, to := syntaxSource(facts, field, view, span[0], span[1])
 		if from >= to {
 			return
 		}

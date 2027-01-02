@@ -1,175 +1,8 @@
 package secvec
 
-import "encoding/base64"
-
-// In a form, a literal plus is a space. Only a percent-escaped plus can
-// start a charset shift there. Decode after field framing and require a
-// canonical shift of the markup delimiters, never a literal embed URL.
-func shiftedBrowserDocument(raw []byte, form bool) bool {
-	if len(raw) < 14 || len(raw) > 3*maxNumericView {
-		return false
-	}
-	if form {
-		if !sliceHasPrefixASCII(raw, "%2b") {
-			return false
-		}
-	} else if !operandStarts(raw, "+A") {
-		return false
-	}
-	b := raw
-	var buf [3 * maxNumericView]byte
-	if form {
-		var ok bool
-		b, ok = singlePercentDecodeUTF8(raw, true, buf[:0])
-		if !ok {
-			return false
-		}
-	}
-	if len(b) > maxNumericView || !operandStarts(b, "+A") || b[len(b)-1] != '-' ||
-		findByte(b, '<') >= 0 || findByte(b, '>') >= 0 {
-		return false
-	}
-	var docBuf [maxNumericView]byte
-	doc, changed, issue := decodeUTF7BoundedInto(b, maxNumericView, true, docBuf[:0])
-	if !changed || issue != 0 || findByte(doc, '+') >= 0 || findByte(doc, 0) >= 0 {
-		return false
-	}
-	if inlineBrowserAction(doc) {
-		return true
-	}
-	t, tail, ok := readBrowserTag(doc)
-	if !ok || t.selfClosing || t.openValue || t.pendingTag || t.policy != nil || !eqFoldASCII(t.name, "iframe") ||
-		!eqFoldASCII(trimScalar(tail), "</iframe>") {
-		return false
-	}
-	path, ok := networkReference(t.dest)
-	return ok && len(path) > 1 && path[0] == '/'
-}
-
-func hasShiftedUTF7Lead(raw []byte, form bool) bool {
-	i := 0
-	for i < len(raw) {
-		c := raw[i]
-		if trimWSLUT[c] || form && c == '+' && !(i+1 < len(raw) && raw[i+1] == 'A') && !(i+3 < len(raw) && raw[i+1] == '%' && raw[i+2] == '4' && raw[i+3] == '1') {
-			// In form mode, '+' is whitespace unless it starts "+A" (kept literal since queryPlus=false in shiftedSQLDocument).
-			if c == '+' {
-				break
-			}
-			i++
-			continue
-		}
-		if c == '%' && i+2 < len(raw) && raw[i+1] == '0' && (raw[i+2] == '9' || (raw[i+2]|32) == 'a' || (raw[i+2]|32) == 'd' || raw[i+2] == 'c' || raw[i+2] == 'b') {
-			i += 3
-			continue
-		}
-		if c == '%' && i+2 < len(raw) && raw[i+1] == '2' && raw[i+2] == '0' {
-			i += 3
-			continue
-		}
-		break
-	}
-	if i >= len(raw) {
-		return false
-	}
-	rem := raw[i:]
-	if rem[0] == '+' {
-		return len(rem) >= 2 && (rem[1] == 'A' || rem[1] == '%')
-	}
-	return form && sliceHasPrefixASCII(rem, "%2b")
-}
-
-// shiftedSQLDocument decodes RFC 2152 UTF-7 shifted-base64 tokens (+ACc-,
-// +ADs-, +ADw-, etc.) into a fixed stack buffer with zero heap allocations
-// and requires a complete SQL interruption or predicate grammar witness.
-func shiftedSQLDocument(raw []byte, form bool) bool {
-	if len(raw) < 12 || len(raw) > 3*maxNumericView || !hasShiftedUTF7Lead(raw, form) {
-		return false
-	}
-	b := raw
-	var buf [3 * maxNumericView]byte
-	if form && findByte(raw, '%') >= 0 {
-		// Decode %XX first without collapsing '+' so +ADw- / +ACc- UTF-7 shifts remain intact.
-		var ok bool
-		b, ok = singlePercentDecodeUTF8(raw, false, buf[:0])
-		if !ok {
-			return false
-		}
-	}
-	b = trimScalar(b)
-	if len(b) < 12 || len(b) > maxNumericView || !operandStarts(b, "+A") {
-		return false
-	}
-	var out [maxNumericView]byte
-	n, shifts := 0, 0
-	for i := 0; i < len(b); {
-		if b[i] == '+' && i+4 < len(b) && b[i+1] == 'A' && b[i+2] >= 'C' && b[i+2] <= 'H' {
-			j := i + 1
-			for j < len(b) && j-(i+1) <= 64 && isUTF7Base64Byte(b[j]) {
-				j++
-			}
-			if j > i+1 && j-(i+1) <= 64 && j < len(b) && b[j] == '-' {
-				var raw16 [64]byte
-				dn, err := strictUTF7Encoding.Decode(raw16[:], b[i+1:j])
-				if err == nil && dn >= 2 && dn%2 == 0 {
-					asciiOK := true
-					for k := 0; k < dn; k += 2 {
-						if raw16[k] != 0 || raw16[k+1] < 0x20 || raw16[k+1] >= 0x7f {
-							asciiOK = false
-							break
-						}
-					}
-					if asciiOK && n+dn/2 <= len(out) {
-						for k := 0; k < dn; k += 2 {
-							out[n] = raw16[k+1]
-							n++
-						}
-						shifts++
-						i = j + 1
-						continue
-					}
-				}
-			}
-		}
-		if n >= len(out) {
-			return false
-		}
-		if b[i] == '+' {
-			out[n] = ' '
-		} else {
-			out[n] = b[i]
-		}
-		n++
-		i++
-	}
-	if shifts == 0 {
-		return false
-	}
-	doc := trimScalar(out[:n])
-	// Strip an XML/HTML charset declaration prologue (e.g. <?charset=UTF-8) before a quote interruption.
-	if operandStarts(doc, "<?") {
-		if q := findByte(doc, '\''); q > 2 && q <= 32 {
-			doc = doc[q:]
-		} else if q := findByte(doc, '"'); q > 2 && q <= 32 {
-			doc = doc[q:]
-		}
-	}
-	if len(doc) < 4 {
-		return false
-	}
-	if (doc[0] == '\'' || doc[0] == '"') && len(doc) < len(out) {
-		// Prepend a synthetic 1-byte identifier prefix in-place only if doc starts with a bare quote
-		// followed by '; <DML>' or 'OR/AND <predicate>' so interruptedValue / interruptedSQL sees <prefix>'...
-		if len(doc)+1 <= len(out) {
-			copy(out[1:1+len(doc)], doc)
-			out[0] = 'x'
-			prefixed := out[:1+len(doc)]
-			if transportedSQL(prefixed, true) {
-				return true
-			}
-		}
-	}
-	return transportedSQL(doc, true)
-}
+import (
+	"encoding/base64"
+)
 
 // A compatibility spelling of the tag plus a second spelling of the
 // call punctuation can describe an attempted action. This is a separate
@@ -223,7 +56,35 @@ func foldedEntityCall(b []byte) bool {
 // complete transport encodings, and never URL-decode a sibling header,
 // arbitrary JSON string or a fragment of a larger field.
 func encodedBrowserDocument(raw []byte, percent bool) bool {
-	const prefix = "data:text/html;base64,"
+	return (*fieldProjections)(nil).encodedBrowserDocument(raw, percent)
+}
+func dataActiveBase64Body(b []byte) ([]byte, bool) {
+	if len(b) < 16 || !sliceHasPrefixASCII(b, "data:") {
+		return nil, false
+	}
+	rest := b[5:]
+	limit := min(len(rest), 72)
+	comma := findByte(rest[:limit], ',')
+	if comma < 7 {
+		return nil, false
+	}
+	hdr := rest[:comma]
+	if !sliceHasSuffixASCII(hdr, ";base64") {
+		return nil, false
+	}
+	mt := hdr[:len(hdr)-7]
+	if semi := findByte(mt, ';'); semi >= 0 {
+		mt = mt[:semi]
+	}
+	if len(mt) == 0 || eqFoldASCII(mt, "text/html") || eqFoldASCII(mt, "image/svg+xml") ||
+		eqFoldASCII(mt, "application/xhtml+xml") || eqFoldASCII(mt, "text/xml") ||
+		eqFoldASCII(mt, "application/xml") {
+		return rest[comma+1:], true
+	}
+	return nil, false
+}
+
+func (views *fieldProjections) encodedBrowserDocument(raw []byte, percent bool) bool {
 	if len(raw) < 10 || len(raw) > maxProofBytes {
 		return false
 	}
@@ -232,21 +93,24 @@ func encodedBrowserDocument(raw []byte, percent bool) bool {
 		(raw[0] == '%' && len(raw) >= 3 && (raw[1] == '2' || raw[1] == '3' || raw[1] == '4' || raw[1] == '6' || raw[1] == '0'))) {
 		var buf [maxProofBytes]byte
 		for i := 0; i < 4; i++ {
-			n, mask, ok := decodePercentIntoMasked(b, buf[:])
-			if !ok || n >= len(b) || mask[0]&1 != 0 {
+			layer := views
+			if i != 0 {
+				layer = nil
+			}
+			dec, mask, ok := layer.container(b, false, buf[:])
+			if !ok || len(dec) >= len(b) || mask[0]&1 != 0 {
 				return false
 			}
-			b = buf[:n]
+			b = dec
 			if mask[0]&(1<<'%') == 0 {
 				break
 			}
 		}
-	} else if !sliceHasPrefixASCII(b, prefix) {
+	} else if _, ok := dataActiveBase64Body(b); !ok {
 		return false
 	}
-	if sliceHasPrefixASCII(b, prefix) {
-		text := b[len(prefix):]
-		if len(text) < 16 || len(text)%4 != 0 || findByte(text, '\n') >= 0 || findByte(text, '\r') >= 0 {
+	if text, ok := dataActiveBase64Body(b); ok {
+		if len(text) < 12 || len(text)%4 != 0 || findByte(text, '\n') >= 0 || findByte(text, '\r') >= 0 {
 			return false
 		}
 		var decoded [768]byte
@@ -346,5 +210,5 @@ func browserActionCall(b []byte) bool {
 		z--
 	}
 	return (p.word(i, "alert") || p.word(i, "confirm") || p.word(i, "prompt") || p.word(i, "eval") || p.word(i, "msgbox") || p.word(i, "execute")) &&
-		p.kind(i+1) == '(' && int(p.t[i+1].match) == z-1 && i+2 < z-1
+		p.kind(i+1) == '(' && int(p.t[i+1].Mate) == z-1 && i+2 < z-1
 }

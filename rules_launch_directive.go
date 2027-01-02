@@ -1,6 +1,10 @@
 package secvec
 
-import "net/netip"
+import (
+	"net/netip"
+
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // A service directive contributes a typed address operand. Only consider
 // a second statement after that operand, never text inside a quoted
@@ -41,11 +45,11 @@ func directiveTransfer(line []byte) bool {
 		}
 	}
 	// A second complete directive keyword may precede the transfer.
-	if word, rest, split := takeOperand(v, ';'); split && nativeName(trimScalar(word)) {
+	if word, rest, split := takeOperand(v, ';'); split && fieldplan.TokenUnit(trimScalar(word)).HasAny(fieldplan.UnitNativeName) {
 		v = trimScalar(rest)
 	}
 	tool, _ := programWord(v)
-	return launchExecutable(tool) == "transfer" && (transferReceiver(v) || completeLaunchBytes(v))
+	return fieldplan.ProgramClass(tool) == "transfer" && (transferReceiver(v) || completeLaunchBytes(v))
 }
 
 // Only an operation in command position can change the execution mode
@@ -65,7 +69,7 @@ func privilegedMutation(line []byte) bool {
 			return false
 		}
 		file, after := programWord(rest)
-		return commandFile(file) && launchExecutable(file) == "shell" && string(programBase(file)) != "su" &&
+		return fieldplan.TokenUnit(file).HasAny(fieldplan.UnitFile) && fieldplan.ProgramClass(file) == "shell" && string(programBase(file)) != "su" &&
 			(len(after) == 0 || len(after) > 3 && operandStarts(after, "&& ") && len(trimScalar(after[3:])) != 0)
 	case "rm":
 		flag, target := programWord(rest)

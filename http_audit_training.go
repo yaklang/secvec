@@ -2,7 +2,11 @@
 
 package secvec
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/yaklang/minirehs/ragel"
+)
 
 // HTTPFeatureObservation is an ephemeral numeric training view. Field
 // indexes the original admitted region, or -1 for the whole request.
@@ -15,8 +19,8 @@ type HTTPFeatureObservation struct {
 	Vector              []float32
 }
 
-// The field flags refer to the actual lane. The last flags describe the
-// decision and permissions at the request and review stages only.
+// Field flags describe the actual lane. Decision and permission flags
+// apply only to the request and review stages.
 const (
 	AuditFast uint32 = 1 << iota
 	AuditDecoded
@@ -33,6 +37,11 @@ const (
 	AuditAlert
 	AuditProtected
 	AuditPending
+
+	// AuditSparse marks a fast field with only its committed shape and,
+	// for values, length and entropy summaries. The other columns are
+	// unavailable. No content or position rows accompany such a field.
+	AuditSparse
 )
 
 type httpFeatureAudit struct {
@@ -48,74 +57,6 @@ func (a *httpFeatureAudit) contentMin() int {
 		return 1
 	}
 	return 0
-}
-
-func (a *httpFeatureAudit) field(w *HTTPRegionWorkspace, i int, v *PVec2x, m *segmentSummary) {
-	if a.emit == nil || a.err != nil {
-		return
-	}
-	f := &w.views.fields[i]
-	if a.sizes == nil {
-		a.sizes = make([]int, len(w.frame.batch.slots))
-	}
-	a.sizes[i] = len(w.frame.batch.rawSlices[i])
-	var flags uint32
-	if f.component != httpValueOnly {
-		flags |= AuditNonValue
-	}
-	if f.identifier {
-		flags |= AuditIdentifier
-	}
-	if f.broken || f.conflict {
-		flags |= AuditBroken
-	}
-	if f.truncated {
-		flags |= AuditTruncated
-	}
-	var x [payloadContextDim]float32
-	if m == nil {
-		flags |= AuditFast
-		copy(x[:88], v[:88])
-	} else {
-		st := &w.embed.sc.Stats
-		if st.HasDecoded {
-			flags |= AuditDecoded
-		}
-		if m.hardExploit {
-			flags |= AuditHard
-		}
-		if m.outerJSON {
-			flags |= AuditOuterJSON
-		}
-		x = contextInputs(v, st, m)
-	}
-	row := HTTPFeatureObservation{
-		Stage: "field", Field: i, Bytes: len(w.frame.batch.rawSlices[i]),
-		Location: uint8(locationIndex(w.frame.batch.slots[i].loc) + 1), Container: f.container, Flags: flags, Vector: x[:],
-	}
-	a.err = a.emit(row)
-	if a.positions && a.err == nil && m != nil && flags&(AuditTruncated|AuditBroken) == 0 && !f.overflow {
-		a.err = emitChainLayout(row, w.embed.sc, w.frame.batch.rawSlices[i], w.decodeLimit(), a.emit)
-	}
-	if a.err == nil && m != nil {
-		vec := projectContent(w.engine, w.embed.sc, w.decodeLimit())
-		row.Stage, row.Vector = "content", vec[:]
-		a.err = a.emit(row)
-		if a.normalized && a.err == nil && !f.truncated && !f.overflow && !f.broken && !f.conflict {
-			a.err = auditNormalized(row, w.engine, &w.embed, w.decodeLimit(), a.emit)
-		}
-	}
-}
-
-func auditNormalized(row HTTPFeatureObservation, e *payloadRulesEngine, w *embedWorkspace, limit int, emit func(HTTPFeatureObservation) error) error {
-	st := &w.sc.Stats
-	if !st.HasDecoded || st.NormLen == 0 || st.BytesTotal > limit {
-		return nil
-	}
-	v := projectNormalized(e, w.sc)
-	row.Stage, row.Bytes, row.Vector = "normalized", st.NormLen, v[:]
-	row.Flags |= AuditDecoded
-	return emit(row)
 }
 
 // WalkHTTPFeatures runs the production screening and review stages once.
@@ -231,34 +172,49 @@ func WalkPayloadRelations(raw []byte, emit func(HTTPFeatureObservation) error) e
 	return walkPayloadFeatures(raw, emit, true, true)
 }
 
-func walkPayloadFeatures(raw []byte, emit func(HTTPFeatureObservation) error, normalized, positions bool) error {
+func walkPayloadFeatures(raw []byte, emit func(HTTPFeatureObservation) error, normalized, _ bool) error {
 	if emit == nil {
 		return errors.New("secvec: missing audit output")
 	}
-	s := newPayloadStream(raw)
-	s.contentMinBytes = 1
-	defer s.close()
-	for i := 0; s.next(); i++ {
-		x := contextInputs(&s.vector, &s.ws.sc.Stats, &s.sum)
-		if err := emit(HTTPFeatureObservation{Stage: "payload", Field: i, Bytes: len(s.bytes), Vector: x[:]}); err != nil {
+	var session FieldSession
+	var vec PVec2x
+	var st ragel.StreamStats
+	var obs ContentObservation
+	var gotVec, gotObs bool
+	if err := session.ResetPayloadFacts(0, func(r FieldResult) {
+		if v, ok := r.Vector(); ok {
+			vec, gotVec = v, true
+		}
+	}); err != nil {
+		return err
+	}
+	if err := session.ObserveActions(func(fa FieldActionFacts) {
+		st = fa.Actions.Statistics()
+		gotObs = obs.Capture(fa.Actions, summaryDecodeBytes)
+	}); err != nil {
+		return err
+	}
+	if _, err := session.Feed(raw, true); err != nil {
+		return err
+	}
+	if !gotVec || !gotObs {
+		return ErrProjectionUnavailable
+	}
+	var sum segmentSummary
+	x := contextInputs(&vec, &st, &sum)
+	if err := emit(HTTPFeatureObservation{Stage: "payload", Field: 0, Bytes: len(raw), Vector: x[:]}); err != nil {
+		return err
+	}
+	views := obs.Views()
+	if err := emit(HTTPFeatureObservation{Stage: "content", Field: 0, Bytes: len(raw), Vector: views.Raw.Vector[:]}); err != nil {
+		return err
+	}
+	if normalized && views.NormalizedBytes > 0 {
+		if err := emit(HTTPFeatureObservation{Stage: "normalized", Field: 0, Bytes: views.NormalizedBytes, Vector: views.Normalized[:]}); err != nil {
 			return err
-		}
-		if positions {
-			if err := emitChainLayout(HTTPFeatureObservation{Field: i, Bytes: len(s.bytes)}, s.ws.sc, s.bytes, summaryDecodeBytes, emit); err != nil {
-				return err
-			}
-		}
-		v := projectContent(s.engine, s.ws.sc, summaryDecodeBytes)
-		if err := emit(HTTPFeatureObservation{Stage: "content", Field: i, Bytes: len(s.bytes), Vector: v[:]}); err != nil {
-			return err
-		}
-		if normalized {
-			if err := auditNormalized(HTTPFeatureObservation{Field: i}, s.engine, s.ws, summaryDecodeBytes, emit); err != nil {
-				return err
-			}
 		}
 	}
-	return s.err
+	return nil
 }
 
 // TrainingWindow returns the independent window coordinates substituted
@@ -275,4 +231,11 @@ func (w *HTTPRegionWorkspace) TrainingMultiVector(regions HTTPRegionReport) HTTP
 	copy(multi.Vector[:128], w.global[:])
 	multi.pool()
 	return multi.Vector
+}
+
+// FeatureAuditActive reports whether the training build still owns a
+// feature observer. Call on the owning worker after an observation ends,
+// including when a callback aborted it.
+func (w *HTTPRegionWorkspace) FeatureAuditActive() bool {
+	return w != nil && w.audit.emit != nil
 }

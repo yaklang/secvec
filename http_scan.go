@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+)
 
 // HTTPScanIssue identifies a coverage gap, independently of the verdict.
 // Multiple bits can apply to a single request. No request text is retained.
@@ -57,6 +60,9 @@ func (i HTTPScanIssue) ProtocolOrContainerGap() bool {
 // each stage, not CPU memory traffic. Derived bytes and the payload stage
 // are reported separately from the HTTP program.
 type HTTPScanStats struct {
+	// ParameterText covers only field programs run inside pair framing.
+	// It is independent of model scores and protocol region counts.
+	ParameterText, CookieText vecplan.TextStats
 	// Cookie names use exact, case-sensitive spelling across request headers.
 	// Fragments lack a usable name/value boundary. Anomalies count pairs
 	// with a non-token name or unmatched edge quotes. These are structural
@@ -125,6 +131,9 @@ type HTTPScanStats struct {
 	// fields evaluated in batches using a shared projection for
 	// identical values.
 	InputFields, PayloadBatches, BatchedFields, ScalarFields, PayloadBytes int
+	// ProjectedFields is the subset of InputFields committed from the
+	// protocol cursor. These bytes do not enter the Payload batch.
+	ProjectedFields, ProjectedBytes int
 
 	// Trivial cookie filtering precedes overflow. Of the overflow candidates,
 	// OmittedFields exceed the byte/count budgets, SummarizedFields were
@@ -164,29 +173,6 @@ func (s *HTTPScanStats) SentinelSwept() bool {
 // ScanStats returns a snapshot for the last call using this workspace.
 func (ws *FlowWorkspace) ScanStats() HTTPScanStats { return ws.scratch.batch.stats }
 
-// A Scratch belongs to its compiled program, including when switching backend views.
-type httpScanScratch struct {
-	program *ragel.Program
-	scratch *ragel.Scratch
-}
-
-func (s *httpScanScratch) scan(prog *ragel.Program, data []byte, stats *HTTPScanStats) *ragel.Scratch {
-	if s.program != prog {
-		sc, err := prog.NewScratch()
-		if err != nil {
-			panic(err)
-		}
-		s.program, s.scratch = prog, sc
-	}
-	if _, err := prog.ScanStream(data, 0, ragel.StreamOptions{SkipLegacyMaterialize: true}, s.scratch); err != nil {
-		panic(err)
-	}
-	stats.ProtocolCalls++
-	stats.ProtocolRegions++
-	stats.ProtocolBytes += len(data)
-	return s.scratch
-}
-
 // Protocol scans only need boolean observations. Keep the flags, never
 // the scratch borrowed from a region visitor. Each region is independent
 // and there is no sentinel that could match across a boundary.
@@ -194,175 +180,4 @@ type httpProtocolFlags [ragel.FlagWords]uint64
 
 func (f *httpProtocolFlags) HasFlag(id ragel.FlagID) bool {
 	return id < ragel.MaxFlags && f[id>>6]&(1<<(id&63)) != 0
-}
-
-// Optional for versions with compiler-checked flag-only batches. A
-// general callback or a syntax observer requires the full region visit.
-type rawProtocolScanner interface {
-	ScanRawFlags([][]byte, [][ragel.FlagWords]uint64) (ragel.RegionStats, bool)
-}
-
-type requestScan struct {
-	program *ragel.Program
-	scratch *ragel.RegionScanner
-	visit   ragel.RegionVisitor
-	flags   [4][ragel.FlagWords]uint64
-	fast    rawProtocolScanner
-	parts   [4][]byte
-}
-
-func (s *requestScan) consume(i int, _ []byte, sc *ragel.Scratch) {
-	dst := &s.flags[i]
-	n := s.program.NumFlags()
-	for base := 0; base < n; base += 64 {
-		var word uint64
-		for j := base; j < min(n, base+64); j++ {
-			if sc.HasFlag(ragel.FlagID(j)) {
-				word |= 1 << uint(j&63)
-			}
-		}
-		dst[base>>6] = word
-	}
-}
-
-func (s *requestScan) bind(p *ragel.Program) {
-	if s.program != p {
-		scanner, err := p.NewRegionScanner()
-		if err != nil {
-			panic(err)
-		}
-		if s.scratch != nil {
-			s.scratch.Close()
-		}
-		fast, _ := any(scanner).(rawProtocolScanner)
-		*s = requestScan{program: p, scratch: scanner, visit: s.consume, fast: fast}
-	}
-}
-func (s *requestScan) begin() {
-	if err := s.scratch.Begin(0, ragel.StreamOptions{SkipLegacyMaterialize: true}, ragel.RegionLimits{}, s.visit); err != nil {
-		panic(err)
-	}
-}
-
-func (s *requestScan) submit(i int, part []byte) {
-	if _, err := s.scratch.Push(i, part); err != nil {
-		panic(err)
-	}
-}
-
-func (s *requestScan) finish(stats *HTTPScanStats) {
-	covered, err := s.scratch.Finish()
-	if err != nil {
-		panic(err)
-	}
-	stats.addProtocol(covered)
-}
-
-func (stats *HTTPScanStats) addProtocol(covered ragel.RegionStats) {
-	stats.ProtocolCalls += covered.Batches
-	stats.ProtocolRegions += covered.Scanned
-	stats.ProtocolBytes += covered.Bytes
-}
-
-func (s *requestScan) scanWire(p *ragel.Program, data []byte, stats *HTTPScanStats) *httpProtocolFlags {
-	s.bind(p)
-	s.begin()
-	s.submit(0, data)
-	s.finish(stats)
-	return (*httpProtocolFlags)(&s.flags[0])
-}
-
-func (s *requestScan) scan(path, ua, body, originHost []byte, stats *HTTPScanStats) (pathState, uaState, bodyState, originState *httpProtocolFlags) {
-	s.bind(getRulesEngine().http().requestProg)
-	var out [4]*httpProtocolFlags
-	defer clear(s.parts[:])
-	for i, part := range [4][]byte{path, ua, body[:min(len(body), 2048)], originHost} {
-		if len(part) > 0 {
-			s.parts[i] = part
-			out[i] = (*httpProtocolFlags)(&s.flags[i])
-		}
-	}
-	if s.fast != nil {
-		if covered, ok := s.fast.ScanRawFlags(s.parts[:], s.flags[:]); ok {
-			stats.addProtocol(covered)
-			return out[0], out[1], out[2], out[3]
-		}
-	}
-	s.begin()
-	for i, part := range s.parts {
-		if len(part) > 0 {
-			s.submit(i, part)
-		}
-	}
-	s.finish(stats)
-	return out[0], out[1], out[2], out[3]
-}
-
-// Accumulate a few byte classes while framing names. Each lane fits
-// eight bits for names up to 255 bytes. Longer names are ineligible for
-// identifier admission, so carries cannot change the decision.
-type httpNameShape uint32
-
-const (
-	nameUpper httpNameShape = 1
-	nameDot   httpNameShape = 1 << 8
-	nameLower httpNameShape = 1 << 16
-	nameOther httpNameShape = 1 << 24
-)
-
-func (s httpNameShape) identifier(n int) bool {
-	// Separate type-like identifiers from ordinary labels and opaque
-	// cookie prefixes. An operator or escape is not an identifier.
-	if n < 6 || n > 255 || (s&0xff00 == 0 && (s&255 < 3 || s&0xff0000 == 0)) {
-		return false
-	}
-	return int(byte(s))+int(byte(s>>8))+int(byte(s>>16))+int(byte(s>>24)) == n
-}
-
-// For short JSON keys, collect the identifier shape during the syntax
-// check. Keep the original sensitive-key behavior even on long keys.
-func screenJSONKey(k []byte) (suspicious, identifier bool) {
-	facts := jsonNames.Inspect(k)
-	if facts.Contains || facts.Exact {
-		return true, false
-	}
-	return false, httpNameShape(facts.Shape).identifier(len(k))
-}
-
-type httpIdentifier struct {
-	loc  ParamLocation
-	name string
-	meta httpFieldMeta
-}
-
-// Defer identifier admission so a supplementary key cannot consume the
-// byte or field quota belonging to a later value. No extra byte scan.
-func (b *httpParamBatch) addIdentifier(loc ParamLocation, name string) {
-	if n := b.regions.maxFields; n > 0 && len(b.identifiers) >= n-len(b.slots) {
-		b.stats.OmittedFields++
-		b.stats.mark(HTTPFieldLimit)
-		return
-	}
-	b.identifiers = append(b.identifiers, httpIdentifier{loc, name, b.current})
-}
-
-func (b *httpParamBatch) flushIdentifiers() {
-	saved := b.current
-	for i := range b.identifiers {
-		item := &b.identifiers[i]
-		b.current = item.meta
-		b.current.component, b.current.identifier = httpNameOnly, true
-		b.addString(item.loc, item.name, item.name, item.name)
-	}
-	b.current = saved
-	clear(b.identifiers)
-	b.identifiers = b.identifiers[:0]
-}
-
-func reservedHTTPKey(name []byte) bool {
-	switch string(name) {
-	case "__proto__", "__type", "constructor", "prototype", "@type":
-		return true
-	}
-	return false
 }

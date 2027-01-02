@@ -5,7 +5,7 @@ package secvec
 import (
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/binary"
+
 	"errors"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -65,13 +65,16 @@ func (w *HTTPRegionWorkspace) HeaderCacheStats() (lookups, hits, reusedBytes uin
 }
 
 type headerProjection struct {
-	key        [sha256.Size]byte
-	length     int
-	zeroSignal bool
-	shape      uint8
-	fit        float32
-	window     ragel.SyntaxWindow
-	prefix     [88]float32
+	key            [sha256.Size]byte
+	length         int
+	zeroSignal     bool
+	sparseMode     bool
+	detailed, plus bool
+	normalized     int
+	shape          uint8
+	fit            float32
+	window         ragel.SyntaxWindow
+	prefix         [88]float32
 }
 
 type headerProbe struct {
@@ -104,69 +107,6 @@ func (c *headerProjectionCache) begin(w *HTTPRegionWorkspace) *headerProjectionC
 	return c
 }
 
-func recurringHeader(name string) bool {
-	switch name {
-	case "accept", "accept-charset", "accept-encoding", "accept-language", "content-encoding", "content-language", "cache-control", "pragma",
-		"sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user", "upgrade-insecure-requests":
-		return true
-	}
-	return false
-}
-
-func (c *headerProjectionCache) lookup(w *HTTPRegionWorkspace, i int, raw []byte) bool {
-	if len(raw) < 8 || len(raw) > 512 || len(raw) > w.decodeLimit() || c.write == len(c.pending) {
-		return false
-	}
-	f := &w.frame.batch.slots[i]
-	if f.loc != LocHeader || len(raw) != len(f.value) {
-		return false
-	}
-	m := &w.views.fields[i]
-	if m.component != httpValueOnly || m.container != httpOpaque || m.broken || m.truncated || m.overflow || m.conflict || m.identifier {
-		return false
-	}
-	agent := f.name == "user-agent"
-	if c.agentOnly {
-		if c.seen || !agent || len(raw) < 24 {
-			return false
-		}
-		c.seen = true
-	} else if !agent && !recurringHeader(f.name) {
-		return false
-	}
-
-	// A neutral projection from negotiation metadata cannot certify
-	// User-Agent scanner evidence for the same bytes. Separate these
-	// roles while retaining collision handling inside the pending batch.
-	sum := sha256.Sum256(raw)
-	entry := &c.entries[int(binary.LittleEndian.Uint16(sum[:2]))%len(c.entries)]
-	for j := c.read; j < c.write; j++ {
-		if c.pending[j].entry == entry {
-			return false
-		}
-	}
-	var buf [2*sha256.Size + 1]byte
-	copy(buf[:], c.salt[:])
-	copy(buf[sha256.Size:], sum[:])
-	if agent {
-		buf[2*sha256.Size] = 1
-	}
-	q := &c.pending[c.write]
-	c.write++
-	q.index, q.entry, q.key = i, entry, sha256.Sum256(buf[:])
-	stats := &c.other
-	if agent {
-		stats = &c.agents
-	}
-	stats.lookups++
-	if entry.length != len(raw) || entry.key != q.key {
-		return false
-	}
-	stats.hits++
-	stats.reusedBytes += uint64(len(raw))
-	return true
-}
-
 func (c *headerProjectionCache) consume(i int) *headerProbe {
 	if c == nil || c.read == c.write || c.pending[c.read].index != i {
 		return nil
@@ -177,22 +117,4 @@ func (c *headerProjectionCache) consume(i int) *headerProbe {
 		c.read, c.write = 0, 0
 	}
 	return q
-}
-
-// An earlier behavior suppresses capture for later lanes. In that case
-// we cannot certify neutrality. Also exclude any projection that needs
-// live decoder or value-model state, or could block a contextual pass.
-func (q *headerProbe) remember(w *HTTPRegionWorkspace, st *ragel.StreamStats, v *PVec2x) {
-	if w.context.evidence.Kind != 0 || st.HasDecoded || st.NormLen != 0 || st.QueryPlusDecoded || !st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 || st.Freq['%'] != 0 || maxParamSlotAttack(v) != 0 {
-		return
-	}
-	q.entry.length, q.entry.key, q.entry.zeroSignal, q.entry.window = st.BytesTotal, q.key, false, st.SyntaxWindow
-	copy(q.entry.prefix[:], v[:88])
-}
-
-func (q *headerProbe) rememberZeroSignal(w *HTTPRegionWorkspace, n int, shape uint8, fit float32) {
-	if w.context.evidence.Kind != 0 || n <= 0 {
-		return
-	}
-	q.entry.length, q.entry.key, q.entry.zeroSignal, q.entry.shape, q.entry.fit = n, q.key, true, shape, fit
 }

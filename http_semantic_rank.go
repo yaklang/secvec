@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -122,10 +123,12 @@ type HTTPSemanticRanking struct {
 // lane. Its zero value is ready. It retains scratch for selected values,
 // never a borrowed field view. Do not copy a workspace after first use.
 type HTTPSemanticWorkspace struct {
-	work    HTTPRegionWorkspace
-	state   httpSemanticState
-	teacher *PayloadSemanticRankModel
-	limits  HTTPInterpretationLimits
+	work     HTTPRegionWorkspace
+	state    httpSemanticState
+	teacher  *PayloadSemanticRankModel
+	limits   HTTPInterpretationLimits
+	selected bool
+	exported []semanticFieldInput
 }
 
 // HTTPInterpretationLimits bounds the syntax and source mapping work
@@ -184,6 +187,9 @@ func (w *HTTPSemanticWorkspace) Close() error {
 // scores, evidence, policy or coverage. No value is scanned a second time.
 func (d *HTTPDetector) DetectSemanticResultInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPSemanticWorkspace, input HTTPInputState, m *HTTPSemanticRankModel) (DetectionResult, HTTPSemanticRanking, error) {
 	var empty HTTPSemanticRanking
+	if w != nil {
+		w.selected = false
+	}
 	if w == nil || m == nil || m.payload == nil || len(m.forests) == 0 {
 		out := DetectionResult{Review: true}
 		out.Coverage.InputBytes = len(raw)
@@ -195,6 +201,7 @@ func (d *HTTPDetector) DetectSemanticResultInto(raw []byte, cfg HTTPMultiConfig,
 		return r, empty, err
 	}
 	rank := m.rank(&w.work, &r)
+	w.selected = true
 	return r, rank, w.state.values.visit(&w.work, raw)
 }
 
@@ -240,11 +247,13 @@ func (w *HTTPSemanticWorkspace) observe(d *HTTPDetector, raw []byte, cfg HTTPMul
 }
 
 type httpSemanticState struct {
-	values     *httpObservedValues
-	slots      []*httpSemanticSlot
-	names      []semanticSyntax
-	projection httpSemanticProjection
-	plan       interpretationPlan
+	facts            ragel.SyntaxFacts
+	readings, suffix ragel.Interpretations
+	values           *httpObservedValues
+	slots            []*httpSemanticSlot
+	names            []semanticSyntax
+	projection       httpSemanticProjection
+	plan             interpretationPlan
 }
 
 type httpSemanticSlot struct {
@@ -256,6 +265,7 @@ type httpSemanticSlot struct {
 	shared               ragel.FieldSet
 	parts                httpValueParts
 	vector               httpSemanticVector
+	sequence             [16]float32
 }
 
 type httpSemanticPart struct {
@@ -278,7 +288,7 @@ func semanticFieldSyntax(w *HTTPRegionWorkspace, index int, scanned bool) (seman
 		return semanticSyntax{}, 0
 	}
 	cookie := w.frame.batch.slots[index].loc == LocCookie
-	tracks, field, primary := structureSummaries(w.embed.sc, cookie && a.argument == 0)
+	tracks, field, primary := w.structure.buffers.input.selectTracks(&w.semantic.facts, cookie && a.argument == 0)
 	t := tracks[primary]
 	if t == nil {
 		return semanticSyntax{}, 0
@@ -299,19 +309,28 @@ func semanticFieldSyntax(w *HTTPRegionWorkspace, index int, scanned bool) (seman
 	return semanticSyntax{value: v, present: true}, declared
 }
 
-func (s *httpSemanticState) captureName(w *HTTPRegionWorkspace, slot, index int, scanned bool) {
-	for len(s.names) <= slot {
-		s.names = append(s.names, semanticSyntax{})
-	}
-	s.names[slot], _ = semanticFieldSyntax(w, index, scanned)
-}
-
 func (s *httpSemanticState) syntax(w *HTTPRegionWorkspace, rank int) semanticSyntax {
 	ranks := w.top.Finish()
 	if w.out[rank].Identifier {
-		return s.names[w.identifiers.top.Finish()[rank-len(ranks)].Slot]
+		idRanks := w.identifiers.top.Finish()
+		idx := rank - len(ranks)
+		if idx < 0 || idx >= len(idRanks) {
+			return semanticSyntax{}
+		}
+		slot := idRanks[idx].Slot
+		if slot < 0 || slot >= len(s.names) {
+			return semanticSyntax{}
+		}
+		return s.names[slot]
 	}
-	return s.slots[ranks[rank].Slot].syntax
+	if rank < 0 || rank >= len(ranks) {
+		return semanticSyntax{}
+	}
+	slot := ranks[rank].Slot
+	if slot < 0 || slot >= len(s.slots) || s.slots[slot] == nil {
+		return semanticSyntax{}
+	}
+	return s.slots[slot].syntax
 }
 
 // Capture before lane reuse, after the bounded heap has accepted the
@@ -336,9 +355,7 @@ func (s *httpSemanticState) capture(w *HTTPRegionWorkspace, slot, index int, sca
 		return
 	}
 	var v payloadReadings
-	for i := range v {
-		v[i], _ = w.embed.sc.FieldView(ragel.FieldEncoding(i))
-	}
+	w.structure.buffers.inputs().load(&v, &s.readings)
 	state := v.inspect()
 	dst.shared = 0
 	dst.candidates, dst.terminal = state.alternatives()
@@ -367,7 +384,7 @@ func (s *httpSemanticState) capture(w *HTTPRegionWorkspace, slot, index int, sca
 			if v[0].Sequence != nil {
 				sequenceBlock(block[:], v[0].Summary, v[0].Sequence)
 			}
-			copy(dst.vector[88:104], block[16:])
+			copy(dst.sequence[:], block[16:])
 		}
 		return
 	}
@@ -425,7 +442,7 @@ func (m *HTTPSemanticRankModel) scoreFeatures(x []float32) float64 {
 
 // Projection is shared with the offline out-of-fold exporter. The
 // request-level forest is never an input to its own features.
-func projectHTTPValues(w *HTTPRegionWorkspace, teacher *PayloadSemanticRankModel) (q HTTPSemanticRanking, peers httpSemanticPeers) {
+func projectHTTPValues(w *HTTPRegionWorkspace, teacher *PayloadSemanticRankModel, dst *HTTPSemanticWorkspace) (q HTTPSemanticRanking, peers httpSemanticPeers) {
 	ranks := w.top.Finish()
 	for j := range w.out {
 		v := &w.out[j]
@@ -434,7 +451,16 @@ func projectHTTPValues(w *HTTPRegionWorkspace, teacher *PayloadSemanticRankModel
 			continue
 		}
 		q.Values++
-		s := w.semantic.slots[ranks[j].Slot]
+		if j >= len(ranks) {
+			q.Unavailable++
+			continue
+		}
+		slotIdx := ranks[j].Slot
+		if slotIdx < 0 || slotIdx >= len(w.semantic.slots) || w.semantic.slots[slotIdx] == nil {
+			q.Unavailable++
+			continue
+		}
+		s := w.semantic.slots[slotIdx]
 		if !s.available {
 			if s.scalar {
 				q.Scalars++
@@ -444,7 +470,15 @@ func projectHTTPValues(w *HTTPRegionWorkspace, teacher *PayloadSemanticRankModel
 			continue
 		}
 		if w.semantic.projection != httpProjectionWire {
-			s.project(w, v, teacher)
+			var in semanticMeasurements
+			in.observe(w, v, s, teacher)
+			in.project(&s.vector, &v.Vector, &w.global, w.semantic.projection)
+			if dst != nil {
+				dst.exported = append(dst.exported, semanticFieldInput{
+					source:    HTTPSemanticSource{Index: v.Index, Rank: j + 1, Location: v.Location, Container: traceContainer(v.Location, w.views.fields[v.Index].container), Framing: in.container, Wire: w.resultSpans[v.Index]},
+					parameter: w.views.observed[j], readings: in,
+				})
+			}
 			if w.semantic.projection&httpNeedsPeers != 0 {
 				peers.add(&s.vector)
 			}
@@ -455,14 +489,21 @@ func projectHTTPValues(w *HTTPRegionWorkspace, teacher *PayloadSemanticRankModel
 }
 
 func (m *HTTPSemanticRankModel) rank(w *HTTPRegionWorkspace, r *DetectionResult) HTTPSemanticRanking {
-	q, peers := projectHTTPValues(w, m.payload)
+	q, peers := projectHTTPValues(w, m.payload, nil)
 	ranks := w.top.Finish()
 	for j := range w.out {
 		v := &w.out[j]
 		if v.Identifier {
 			continue
 		}
-		s := w.semantic.slots[ranks[j].Slot]
+		if j >= len(ranks) {
+			continue
+		}
+		slotIdx := ranks[j].Slot
+		if slotIdx < 0 || slotIdx >= len(w.semantic.slots) || w.semantic.slots[slotIdx] == nil {
+			continue
+		}
+		s := w.semantic.slots[slotIdx]
 		if !s.available {
 			continue
 		}
@@ -490,4 +531,68 @@ func (m *HTTPSemanticRankModel) rank(w *HTTPRegionWorkspace, r *DetectionResult)
 		}
 	}
 	return q
+}
+
+// HTTPSemanticSelection is detached from the request and workspace.
+// Fields are in rank order. Spans are indexed by the original field index.
+type HTTPSemanticSelection struct {
+	Fields []HTTPRegion
+	Spans  []HTTPFieldSpan
+}
+
+// Selection copies the last completed ranking for inspection. Call it
+// during value delivery or before starting another request. The hot path
+// does not build this snapshot. Field names may contain private data.
+func (w *HTTPSemanticWorkspace) Selection() HTTPSemanticSelection {
+	if w == nil || !w.selected {
+		return HTTPSemanticSelection{}
+	}
+	fields := slices.Clone(w.work.out)
+	for i := range fields {
+		fields[i].Name = strings.Clone(fields[i].Name)
+	}
+	return HTTPSemanticSelection{Fields: fields, Spans: slices.Clone(w.work.resultSpans)}
+}
+
+// HTTPSemanticProjection describes one selected rank. Available means
+// a field observation qualified for evaluation. HasTransitions indicates
+// that the active plan requested the sixteen transition coordinates.
+type HTTPSemanticProjection struct {
+	Index                     int
+	Available, HasTransitions bool
+	Declared                  ragel.FieldEncoding
+	Syntax                    DetectionSyntax
+	Transitions               [16]float32
+}
+
+// FieldObservation reads the numeric facts at a one-based rank without
+// copying the full selection. A retained key or a scalar may have no
+// semantic evidence. False reports a missing rank or an inactive result.
+func (w *HTTPSemanticWorkspace) FieldObservation(rank int) (HTTPSemanticProjection, bool) {
+	if w == nil || !w.selected || rank < 1 || rank > len(w.work.out) {
+		return HTTPSemanticProjection{}, false
+	}
+	v := &w.work.out[rank-1]
+	item := HTTPSemanticProjection{Index: v.Index}
+	if v.Identifier {
+		return item, true
+	}
+	ranks := w.work.top.Finish()
+	if rank > len(ranks) {
+		return HTTPSemanticProjection{}, false
+	}
+	r := ranks[rank-1]
+	if r.Index != v.Index || uint(r.Slot) >= uint(len(w.state.slots)) {
+		return HTTPSemanticProjection{}, false
+	}
+	s := w.state.slots[r.Slot]
+	if s == nil || !s.available {
+		return item, true
+	}
+	item.Available, item.Syntax, item.Declared = true, s.syntax.value, s.declared
+	if w.state.projection&httpNeedsSequence != 0 {
+		item.HasTransitions = true
+		copy(item.Transitions[:], s.vector[88:104])
+	}
+	return item, true
 }

@@ -3,18 +3,15 @@ package secvec
 import (
 	"github.com/yaklang/minirehs"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 type httpWireFlagIDs struct {
 	polyglotMagic                                         ragel.FlagID
 	mediaActive, mediaMarkup, mediaScript, mediaEndScript ragel.FlagID
 	hostSSRFOrOAST                                        ragel.FlagID
-	bodyFormDisp                                          ragel.FlagID
+	entity                                                vecplan.EntityMarkers
 	bodyDispHdr                                           ragel.FlagID
-	bodyFilename                                          ragel.FlagID
-	bodyRPCQuery                                          ragel.FlagID
-	bodyQueryKey                                          ragel.FlagID
-	jsonLDContext, jsonLDSchema                           ragel.FlagID
 }
 
 type httpRules struct {
@@ -62,7 +59,7 @@ func (r *httpRules) registerWire(b *ragel.Builder) {
 	f.polyglotMagic = b.Flag("hw_polyglot_magic")
 	b.RuleFlag(f.polyglotMagic, b.Lit("<?"))
 	b.RuleFlag(f.polyglotMagic, b.Lit("<%"))
-	b.RuleFlag(f.polyglotMagic, ciLitGroupNoGate(b, "<script", "<svg", "<!entity", "${jndi:", "__halt_compiler"))
+	b.RuleFlag(f.polyglotMagic, ciLitGroup(b, "<script", "<svg", "<!entity", "${jndi:", "__halt_compiler"))
 	// Two-byte prefixes collide frequently in compressed data. Require
 	// either a strong marker or corroboration in this exact part.
 	f.mediaActive = b.Flag("hw_media_active")
@@ -70,8 +67,8 @@ func (r *httpRules) registerWire(b *ragel.Builder) {
 	f.mediaScript = b.Flag("hw_media_script")
 	f.mediaEndScript = b.Flag("hw_media_end_script")
 	b.RuleFlag(f.mediaActive, b.GuardNextInSet(ragel.BuildByteSetMask(" \t\r\n"), b.LitI("<?php")))
-	b.RuleFlag(f.mediaActive, ciLitGroupNoGate(b, "${jndi:", "__halt_compiler(", "<%@ page", "<%@page"))
-	b.RuleFlag(f.mediaMarkup, ciLitGroupNoGate(b, "<svg", "<!entity", "<?php", "<%=", "<?="))
+	b.RuleFlag(f.mediaActive, ciLitGroup(b, "${jndi:", "__halt_compiler(", "<%@ page", "<%@page"))
+	b.RuleFlag(f.mediaMarkup, ciLitGroup(b, "<svg", "<!entity", "<?php", "<%=", "<?="))
 	b.RuleFlag(f.mediaScript, b.GuardNextInSet(ragel.BuildByteSetMask("> /\t\r\n"), b.LitI("<script")))
 	b.RuleFlag(f.mediaEndScript, b.LitI("</script>"))
 }
@@ -80,7 +77,7 @@ func (r *httpRules) registerOrigin(b *ragel.Builder) {
 	f := &r.httpWireFlags
 	f.hostSSRFOrOAST = b.Flag("hw_host_ssrf_oast")
 	b.RuleFlag(f.hostSSRFOrOAST, oastLabel(b))
-	b.RuleFlag(f.hostSSRFOrOAST, ciLitGroupNoGate(b,
+	b.RuleFlag(f.hostSSRFOrOAST, ciLitGroup(b,
 		"169.254.", "100.100.100.200", "metadata.google", "oastify.com", "interact.sh", "burpcollaborator", "dnslog.",
 	))
 }
@@ -88,46 +85,20 @@ func (r *httpRules) registerOrigin(b *ragel.Builder) {
 // Keep the predicate byte-only so a flag-only scan and the general
 // ActionCtx dispatcher see the same input and match boundaries.
 func httpRuleFlagIf(b *ragel.Builder, id ragel.FlagID, e ragel.Expr, test func([]byte, int, int) bool) {
-	if gate, ok := any(b).(interface {
-		RuleFlagIf(ragel.FlagID, ragel.Expr, func([]byte, int, int) bool)
-	}); ok {
-		gate.RuleFlagIf(id, e, test)
-		return
-	}
-	b.OnMatch(e, func(c *ragel.ActionCtx) {
-		if test(c.TrackBytes(), c.MatchStart(), c.MatchEnd()) {
-			c.SetFlag(id)
-		}
-	})
+	b.RuleFlagIf(id, e, test)
 }
 
 func (r *httpRules) registerContent(b *ragel.Builder) {
 	f := &r.httpWireFlags
-	f.jsonLDContext = b.Flag("http_jsonld_context")
-	b.RuleFlag(f.jsonLDContext, b.Lit("\"@context\""))
-	f.jsonLDSchema = b.Flag("http_jsonld_schema")
-	b.RuleFlag(f.jsonLDSchema, ciLitGroupNoGate(b, "schema.org", "w3.org/ns/"))
-	f.bodyFormDisp = b.Flag("hw_body_form_disp")
-	b.RuleFlag(f.bodyFormDisp, b.LitI("content-disposition: form-data"))
-	f.bodyDispHdr = b.Flag("hw_body_disp_hdr")
-	httpRuleFlagIf(b, f.bodyDispHdr, b.LitI("content-disposition:"), func(_ []byte, _, end int) bool {
-		return end <= 512
-	})
-	f.bodyFilename = b.Flag("hw_body_filename")
-	b.RuleFlag(f.bodyFilename, b.LitI("filename="))
-	f.bodyRPCQuery = b.Flag("hw_body_rpc_query")
-	b.RuleFlag(f.bodyRPCQuery, ciLitGroupNoGate(b,
-		"\"jsonrpc\"", "\"query\":\"query", "\"query\":\"mutation", "\"query\": \"query", "\"operationname\"",
-	))
-	f.bodyQueryKey = b.Flag("hw_body_query_key")
-	b.RuleFlag(f.bodyQueryKey, b.LitI("\"query\""))
+	f.entity = vecplan.DeclareEntityMarkers(b)
+	f.bodyDispHdr = f.entity.Disposition
 }
 
 func (r *httpRules) registerResponseFormat(b *ragel.Builder) {
 	r.insertInto = b.Flag("http_sql_insert")
 	b.RuleFlag(r.insertInto, b.LitI("insert into "))
 	r.firstHTML = b.Reg("http_first_html_end")
-	b.OnMatch(ciLitGroupNoGate(b, "<head", "<body"), func(c *ragel.ActionCtx) {
+	b.OnMatch(ciLitGroup(b, "<head", "<body"), func(c *ragel.ActionCtx) {
 		if c.Reg(r.firstHTML) == 0 {
 			c.SetReg(r.firstHTML, int32(c.MatchEnd()))
 		}
@@ -158,32 +129,14 @@ func (r *httpRules) registerPath(b *ragel.Builder) {
 		debugProbe:   b.Flag("path_debug_probe"),
 		debugMetrics: b.Flag("path_debug_metrics"),
 	}
-	httpRuleFlagIf(b, flags.staticExt, ciLitGroupNoGate(b,
-		".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".map", ".webp",
-	), func(data []byte, _, end int) bool { return end == len(data) })
-	b.RuleFlag(flags.authLogin, ciLitGroupNoGate(b,
-		"/login", "/signin", "/sign-in", "/oauth", "/sso", "/auth/", "/authenticate", "/token", "/mfa", "/2fa", "/session",
-	))
-	b.RuleFlag(flags.bulkExport, ciLitGroupNoGate(b,
-		"/export", "/backup", "/dump", "/download/all", "/batch-download", ".sql", ".csv", ".tar.gz", ".bak",
-	))
-	b.RuleFlag(flags.upload, ciLitGroupNoGate(b,
-		"/upload", "/avatar", "/import", "/attachment", "/media",
-	))
-	b.RuleFlag(flags.webhookRPC, ciLitGroupNoGate(b,
-		"/webhook", "/callback", "/notify", "/rpc", "/jsonrpc", "/graphql", "/mcp", "/grpc",
-	))
-	b.RuleFlag(flags.admin, ciLitGroupNoGate(b,
-		"/admin", "/manage", "/console", "/internal", "/system", "/settings", "/config",
-		"/role", "/permission", ".php", ".jsp", ".asp", ".aspx", "/cgi-bin",
-	))
-	b.RuleFlag(flags.debugProbe, ciLitGroupNoGate(b,
-		"/.env", "/.git", "/actuator", "/swagger", "/openapi", "/api-docs",
-		"/debug", "/phpinfo", "/server-status", "/pprof", "/heapdump", "/trace",
-	))
-	b.RuleFlag(flags.debugMetrics, ciLitGroupNoGate(b,
-		"/metrics", "/.well-known",
-	))
+	b.RuleFlag(flags.staticExt, b.GuardAtEnd(ciLitGroup(b, vecplan.PathStaticWords()...)))
+	b.RuleFlag(flags.authLogin, ciLitGroup(b, vecplan.PathAuthWords()...))
+	b.RuleFlag(flags.bulkExport, ciLitGroup(b, vecplan.PathBulkWords()...))
+	b.RuleFlag(flags.upload, ciLitGroup(b, vecplan.PathUploadWords()...))
+	b.RuleFlag(flags.webhookRPC, ciLitGroup(b, vecplan.PathRPCWords()...))
+	b.RuleFlag(flags.admin, ciLitGroup(b, vecplan.PathAdminWords()...))
+	b.RuleFlag(flags.debugProbe, ciLitGroup(b, vecplan.PathDebugWords()...))
+	b.RuleFlag(flags.debugMetrics, ciLitGroup(b, vecplan.PathMetricsWords()...))
 	b.RuleFlag(flags.commentGap, b.Lit("/**/"))
 	r.pathFlags = flags
 }
@@ -193,25 +146,19 @@ func (r *httpRules) registerPath(b *ragel.Builder) {
 func (r *httpRules) registerSensitivePath(b *ragel.Builder) {
 	id := b.Flag("path_sensitive")
 	r.pathFlags.sensitive = id
-	httpRuleFlagIf(b, id, b.Lit("/."), func(data []byte, _, end int) bool {
-		if end > 256 {
-			return false
-		}
+	notWMask := [4]uint64{^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0)}
+	notWMask['w'>>6] &^= uint64(1) << ('w' & 63)
+	notWMask['W'>>6] &^= uint64(1) << ('W' & 63)
+	b.RuleFlag(id, b.GuardFlagClear(id, b.GuardMaxEnd(256, b.GuardNextBoundary(notWMask, b.Lit("/.")))))
+	httpRuleFlagIf(b, id, b.GuardFlagClear(id, b.GuardMaxEnd(256, b.GuardNextInSet(ragel.BuildByteSetMask("wW"), b.Lit("/.")))), func(data []byte, _, end int) bool {
 		const known = "well-known"
 		tail := data[end:min(len(data), 256)]
 		return !httpHasPrefixFold(tail, known) ||
 			(len(tail) > len(known) && tail[len(known)] != '/')
 	})
-	atEnd := func(data []byte, _, end int) bool { return end == min(len(data), 256) }
-	httpRuleFlagIf(b, id, ciLitGroupNoGate(b, ".env", ".bak", ".swp", ".old", ".save", ".pem", ".key", ".tfvars", ".sql"), atEnd)
-	httpRuleFlagIf(b, id, ciLitGroupNoGate(b, ".tfvars.json", ".sql.gz", ".sql.zip", ".sqlite"), atEnd)
-	httpRuleFlagIf(b, id, ciLitGroupNoGate(b,
-		"wp-config", "web.config", "id_rsa", "id_ed25519", "id_dsa", "authorized_keys", "credentials.json",
-		"accesstokens.json", "client_secret", "aws-secret", "aws.env.", "_.env.", "/.env", "/%2eenv", "/.%2e",
-		"secrets.yml", "database.yml", "databases.yml", "parameters.yml", "laravel.log", "debug.log", "error.log",
-		"v2/_catalog", "boaform/", "actuator/", "telescope/", "invokefunction", "etc/passwd", "etc/shadow",
-		"etc/env.php", "etc/local.xml", "proc/self", "web-inf/", "meta-inf/", "phpinfo", "settings.php",
-	), func(_ []byte, _, end int) bool { return end <= 256 })
+	b.RuleFlag(id, b.GuardFlagClear(id, b.GuardAtEndOrOffset(256, ciLitGroup(b, vecplan.PathSensitiveSuffixWords()...))))
+	b.RuleFlag(id, b.GuardFlagClear(id, b.GuardAtEndOrOffset(256, ciLitGroup(b, vecplan.PathSensitiveCompositeWords()...))))
+	b.RuleFlag(id, b.GuardFlagClear(id, b.GuardMaxEnd(256, ciLitGroup(b, vecplan.PathSensitiveContainsWords()...))))
 }
 
 func (r *httpRules) registerUA(b *ragel.Builder) {
@@ -222,19 +169,19 @@ func (r *httpRules) registerUA(b *ragel.Builder) {
 		mozilla5:      b.Flag("ua_mozilla"),
 		browserEngine: b.Flag("ua_browser_eng"),
 	}
-	b.RuleFlag(flags.scannerTool, ciLitGroupNoGate(b,
+	b.RuleFlag(flags.scannerTool, ciLitGroup(b,
 		"sqlmap", "nuclei", "nikto", "nmap", "masscan", "zgrab", "gobuster", "dirbuster",
 		"ffuf", "wfuzz", "feroxbuster", "xray", "awvs", "burp", "acunetix", "nessus",
 	))
-	b.RuleFlag(flags.aiOrCLIAgent, ciLitGroupNoGate(b,
+	b.RuleFlag(flags.aiOrCLIAgent, ciLitGroup(b,
 		"claude", "gpt", "agent", "mcp", "langchain", "python-httpx", "python-requests",
 		"aiohttp", "go-http-client", "curl/", "wget/",
 	))
-	b.RuleFlag(flags.sdkClient, ciLitGroupNoGate(b,
+	b.RuleFlag(flags.sdkClient, ciLitGroup(b,
 		"okhttp", "axios/", "prometheus/", "kube-probe/",
 	))
 	b.RuleFlag(flags.mozilla5, b.LitI("mozilla/5.0"))
-	b.RuleFlag(flags.browserEngine, ciLitGroupNoGate(b,
+	b.RuleFlag(flags.browserEngine, ciLitGroup(b,
 		"applewebkit", "gecko", "chrome/", "firefox/", "safari/", "edg/",
 	))
 	r.uaFlags = flags
@@ -263,4 +210,14 @@ func httpHasSuffixFold(s []byte, suf string) bool {
 		}
 	}
 	return true
+}
+
+// InspectHTTPCompilation describes the request, response and transport
+// programs in that order. The result contains no mutable program handles.
+func InspectHTTPCompilation() (result [3]PayloadCompilation) {
+	rules := getRulesEngine().http()
+	for i, p := range [...]*ragel.Program{rules.requestProg, rules.respProg, rules.httpWireProg} {
+		result[i] = inspectCompilation(p)
+	}
+	return result
 }

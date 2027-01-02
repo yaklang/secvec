@@ -9,8 +9,8 @@
 package triage
 
 import (
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/secvec"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // TriageStep identifies the deterministic 4-step engineering governance bucket

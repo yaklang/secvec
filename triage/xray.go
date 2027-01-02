@@ -7,9 +7,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // EngineOptions configures an offline diagnostic Engine.

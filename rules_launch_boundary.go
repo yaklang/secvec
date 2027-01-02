@@ -1,6 +1,11 @@
 package secvec
 
-import "net/netip"
+import (
+	"net/netip"
+
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // A line separator inside text is common. Bind a control to a complete
 // address on one side and exactly one command on the other. A percent
@@ -50,7 +55,7 @@ func addressCommand(b []byte) bool {
 		return false
 	}
 	op := trimScalar(v[gap:])
-	return shellOperation(op) || nativeStatus(op)
+	return fieldplan.TokenUnit(op).HasAny(fieldplan.UnitOperation) || nativeStatus(op)
 }
 
 // A resolver or diagnostic invocation only contributes a boundary when
@@ -65,7 +70,7 @@ func networkSequence(b []byte) bool {
 	case eqFoldASCII(name, "nslookup"):
 		name = []byte("nslookup")
 	}
-	if launchExecutable(name) != "network" || len(rest) == 0 {
+	if fieldplan.ProgramClass(name) != "network" || len(rest) == 0 {
 		return false
 	}
 	i := 0
@@ -75,14 +80,14 @@ func networkSequence(b []byte) bool {
 	if i == 0 || i == len(rest) {
 		return false
 	}
-	if !networkOperand(endpointTool(name), trimScalar(rest[:i])) {
+	if !networkOperand(fieldplan.IdentifyProgram(name).Dialect, trimScalar(rest[:i])) {
 		return false
 	}
 	if rest[i] != ';' && i+1 < len(rest) && rest[i] == rest[i+1] {
 		i++
 	}
 	op := trimScalar(rest[i+1:])
-	return shellOperation(op) || nativeStatus(op) || delayOperation(op)
+	return fieldplan.TokenUnit(op).HasAny(fieldplan.UnitOperation) || nativeStatus(op) || delayOperation(op)
 }
 
 // The surrounding grammar must already establish a command boundary.
@@ -97,24 +102,13 @@ func networkOperand(kind string, host []byte) bool {
 		if len(count) == 0 {
 			count, target = programWord(target)
 		}
-		if len(count) == 0 || len(count) > 3 || !decimalWord(count) {
+		if len(count) == 0 || len(count) > 3 || !fieldplan.TokenUnit(count).HasAny(fieldplan.UnitDecimal) {
 			return false
 		}
 		host = target
 	}
-	if !qualifiedName(host) {
-		return false
-	}
-	letters := false
-	for _, c := range host {
-		letters = letters || isASCIIAlphaByte(c)
-	}
-	if !letters {
-		if addr, err := netip.ParseAddr(string(host)); err != nil || !addr.Is4() {
-			return false
-		}
-	}
-	return true
+	shape := ragel.InspectAddress(host)
+	return shape&ragel.AddressQualified != 0 && shape&(ragel.AddressLetters|ragel.AddressIPv4) != 0
 }
 
 // A quoted word containing only byte escapes is still just data unless
@@ -164,7 +158,7 @@ func escapedProgramWord(b []byte) bool {
 		n++
 		b = b[4:]
 	}
-	return shellOperation(op[:n]) || nativeStatus(op[:n])
+	return fieldplan.TokenUnit(op[:n]).HasAny(fieldplan.UnitOperation) || nativeStatus(op[:n])
 }
 
 // The leading separator already established a command position. Keep
@@ -175,7 +169,7 @@ func separatedWord(b []byte) bool {
 	}
 	if b[len(b)-1] == 0x60 {
 		k := findByte(b, 0x60)
-		if k > 0 && k < len(b)-2 && shellOperation(b[:k]) && shellOperation(b[k+1:len(b)-1]) {
+		if k > 0 && k < len(b)-2 && fieldplan.TokenUnit(b[:k]).HasAny(fieldplan.UnitOperation) && fieldplan.TokenUnit(b[k+1:len(b)-1]).HasAny(fieldplan.UnitOperation) {
 			return true
 		}
 	}
@@ -207,5 +201,5 @@ func redirectedRead(b []byte) bool {
 		return false
 	}
 	name, arg := programWord(trimScalar(tail))
-	return string(programBase(name)) == "cat" && accessFile(arg)
+	return string(programBase(name)) == "cat" && fieldplan.TokenUnit(arg).HasAny(fieldplan.UnitAccess)
 }

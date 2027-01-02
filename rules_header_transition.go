@@ -1,16 +1,44 @@
 package secvec
 
 import (
-	"unicode/utf8"
-
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
+
+var forgedLogSeverityPrefix = func() *ragel.ASCIIClassifier {
+	c, err := ragel.CompileASCIIClassifier([]string{
+		`(?i:\[(?:error|warn|warning|info|critical|fatal|audit|security)\] )`,
+	}, 256)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}()
+
+var secVecHeaderLinePlan = ragel.CompileHeaderLinePlan(ragel.HeaderLineSpec{
+	MinBytes:     5,
+	MaxBytes:     512,
+	AllowXPrefix: true,
+	KnownHeaders: []string{
+		"set-cookie", "location", "refresh", "content-type", "content-length", "content-disposition",
+		"transfer-encoding", "cache-control", "access-control-allow-origin", "content-security-policy",
+		"host", "authorization", "proxy-authorization", "connection", "cookie", "server",
+		"bcc", "cc", "to", "subject", "from", "referer", "user-agent", "accept-language",
+		"injected-log", "injected", "header",
+	},
+	RepeatedAllowedHeaders:  []string{"forwarded", "set-cookie", "location", "refresh", "transfer-encoding", "content-length"},
+	RepeatedAllowedPrefixes: []string{"x-forwarded-", "x-real-", "x-remote-"},
+	MailHeaders:             []string{"to", "cc", "bcc", "from", "subject"},
+	MailMultiHeaders:        []string{"bcc", "cc"},
+	MailAddrHeader:          "to",
+	AuthHeaders:             []string{"authorization", "proxy-authorization"},
+})
 
 // A scalar with a new header is not an HTTP framing error. Keep the
 // prefix, line break, header name and its non-empty value together on a
 // single track. Never promote a break or a header-shaped substring alone.
 func headerTransitionCandidate(c *ragel.ActionCtx) bool {
-	if c.Track() == ragel.TrackBase64 || len(c.TrackBytes()) < 5 || len(c.TrackBytes()) > 512 {
+	if n := c.TrackLen(); c.Track() == ragel.TrackBase64 || n < 5 || n > 512 {
 		return false
 	}
 	m := &c.Stats().RawByteMask
@@ -21,317 +49,20 @@ func headerTransitionCandidate(c *ragel.ActionCtx) bool {
 		(m[0]&(1<<'\n'|1<<'\r'|1<<'\v'|1<<'\f') != 0 || m[3]&(1<<(0xc2&63)|1<<(0xe2&63)) != 0)
 }
 
-func headerTransitionName(name []byte) bool {
-	return headerTransitionNameMode(name, false)
-}
-
 func headerTransitionNameMode(name []byte, allowShortX bool) bool {
-	if allowShortX && len(name) == 1 && (name[0] == 'X' || name[0] == 'x') {
-		return true
-	}
-	if len(name) < 2 || len(name) > 48 || !isASCIIAlphaByte(name[0]) {
-		return false
-	}
-	if len(name) >= 3 && name[0]|32 == 'x' && name[1] == '-' {
-		dash := true
-		for _, c := range name[2:] {
-			if !isASCIIAlphaByte(c) && !jsonDigit(c) && (c != '-' || dash) {
-				return false
-			}
-			dash = c == '-'
-		}
-		return !dash
-	}
-	for _, word := range [...]string{
-		"set-cookie", "location", "refresh", "content-type", "content-length", "content-disposition",
-		"transfer-encoding", "cache-control", "access-control-allow-origin", "content-security-policy",
-		"host", "authorization", "proxy-authorization", "connection", "cookie", "server",
-		"bcc", "cc", "to", "subject", "from", "referer", "user-agent", "accept-language",
-		"injected-log", "injected", "header",
-	} {
-		if eqFoldASCII(name, word) {
-			return true
-		}
-	}
-	return false
+	return secVecHeaderLinePlan.IsKnownName(name, allowShortX)
 }
 
 func hasURLPrefix(b []byte) bool {
-	if sliceHasPrefixASCII(b, "http://") || sliceHasPrefixASCII(b, "https://") {
-		return true
-	}
-	limit := len(b)
-	if limit > 32 {
-		limit = 32
-	}
-	if eq := findByte(b[:limit], '='); eq >= 0 {
-		rest := b[eq+1:]
-		return sliceHasPrefixASCII(rest, "http://") || sliceHasPrefixASCII(rest, "https://")
-	}
-	return false
+	return secVecHeaderLinePlan.HasURLPrefix(b)
 }
 
 func validHeaderValueLine(val []byte) bool {
-	for len(val) > 0 && (val[len(val)-1] == '\n' || val[len(val)-1] == '\r') {
-		val = val[:len(val)-1]
-	}
-	for len(val) != 0 && (val[0] == ' ' || val[0] == '\t') {
-		val = val[1:]
-	}
-	if len(val) == 0 || !utf8.Valid(val) {
-		return false
-	}
-	for _, c := range val {
-		if c < 32 && c != '\t' || c == 127 {
-			return false
-		}
-	}
-	return true
-}
-
-func quotedFilenameHeaderBreak(b []byte) bool {
-	for i := 0; i+10 < len(b) && i < 96; i++ {
-		if (b[i]|32) == 'f' && sliceHasPrefixASCII(b[i:], `filename="`) {
-			q := i + 10
-			for j := q; j < len(b) && j < 192; j++ {
-				if b[j] == '"' {
-					return false
-				}
-				if (b[j] == '\r' || b[j] == '\n') && j > q {
-					nxt := j + 1
-					if b[j] == '\r' && nxt < len(b) && b[nxt] == '\n' {
-						nxt++
-					}
-					tail := b[nxt:]
-					if len(tail) > 0 && tail[len(tail)-1] == '"' {
-						tail = tail[:len(tail)-1]
-					}
-					if len(tail) == 0 {
-						return false
-					}
-					for len(tail) > 0 {
-						ln, rem, _ := takeOperand(tail, '\n')
-						tail = rem
-						name, val, ok := takeOperand(ln, ':')
-						if !ok || !headerTransitionName(name) || !validHeaderValueLine(val) {
-							return false
-						}
-					}
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return secVecHeaderLinePlan.ValidValueLine(val)
 }
 
 func headerTransition(b []byte) bool {
-	if len(b) < 5 || len(b) > 512 {
-		return false
-	}
-	if quotedFilenameHeaderBreak(b) {
-		return true
-	}
-	rest, unusual, brkIdx, authFold, ok := afterHeaderBreakExt(b)
-	if !ok {
-		return false
-	}
-	if authFold {
-		return true
-	}
-	for unusual && (operandStarts(rest, "\u0085") || operandStarts(rest, "\u2028") || operandStarts(rest, "\u2029")) {
-		if operandStarts(rest, "\u0085") {
-			rest = rest[2:]
-		} else {
-			rest = rest[3:]
-		}
-	}
-	rs := rest
-	for len(rs) > 0 && (rs[0] == '\r' || rs[0] == '\n') {
-		rs = rs[1:]
-	}
-	if (operandStarts(rs, "HTTP/1.1 ") || operandStarts(rs, "HTTP/1.0 ")) && len(rs) >= 12 && rs[9] >= '1' && rs[9] <= '5' {
-		return true
-	}
-	return validInjectedHeaderLines(rest, unusual && brkIdx > 0)
-}
-
-func validInjectedHeaderLines(rem []byte, allowShortX bool) bool {
-	hdrs := 0
-	var firstName []byte
-	for len(rem) > 0 {
-		var ln []byte
-		nl := -1
-		for i := 0; i < len(rem); i++ {
-			if rem[i] == '\r' || rem[i] == '\n' {
-				nl = i
-				break
-			}
-		}
-		if nl >= 0 {
-			ln = rem[:nl]
-			nxt := nl + 1
-			if rem[nl] == '\r' && nxt < len(rem) && rem[nxt] == '\n' {
-				nxt++
-			}
-			rem = rem[nxt:]
-		} else {
-			ln, rem = rem, nil
-		}
-		if len(ln) == 0 && len(rem) == 0 && hdrs > 0 {
-			break
-		}
-		name, val, ok := takeOperand(ln, ':')
-		if !ok || !headerTransitionNameMode(name, allowShortX) || !validHeaderValueLine(val) {
-			return false
-		}
-		tName := skipHorizontalWS(name)
-		if hdrs == 0 {
-			firstName = tName
-		} else if eqFoldASCII(tName, string(firstName)) && !isInjectedTrustOrResponseHeader(tName) {
-			return false
-		}
-		hdrs++
-		if hdrs > 3 {
-			return false
-		}
-	}
-	return hdrs >= 1
-}
-
-func isInjectedTrustOrResponseHeader(name []byte) bool {
-	name = skipHorizontalWS(name)
-	if sliceHasPrefixASCII(name, "x-forwarded-") || sliceHasPrefixASCII(name, "x-real-") || sliceHasPrefixASCII(name, "x-remote-") {
-		return headerTransitionName(name)
-	}
-	for _, w := range [...]string{"forwarded", "set-cookie", "location", "refresh", "transfer-encoding", "content-length"} {
-		if eqFoldASCII(name, w) {
-			return true
-		}
-	}
-	return false
-}
-
-func isMailTransitionHeader(name []byte) bool {
-	name = skipHorizontalWS(name)
-	for _, w := range [...]string{"to", "cc", "bcc", "from", "subject"} {
-		if eqFoldASCII(name, w) {
-			return true
-		}
-	}
-	return false
-}
-
-func afterHeaderBreakExt(b []byte) (rest []byte, unusual bool, brkIdx int, authFold bool, ok bool) {
-	header := uint8(0)
-	isURL := hasURLPrefix(b)
-	sawWideSpace := false
-	for i := 0; i < len(b) && i <= 128; i++ {
-		c := b[i]
-		switch {
-		case c == '\r' || c == '\n':
-			brkIdx = i
-			if header != 0 {
-				if header == 1 {
-					hname, hval, _ := takeOperand(b[:i], ':')
-					nxt := i + 1
-					if c == '\r' && nxt < len(b) && b[nxt] == '\n' {
-						nxt++
-					}
-					if eqFoldASCII(hname, "authorization") || eqFoldASCII(hname, "proxy-authorization") {
-						if nxt < len(b) && (b[nxt] == ' ' || b[nxt] == '\t') {
-							folded := trimScalar(b[nxt:])
-							if findByte(folded, ':') < 0 && len(folded) >= 4 && findByte(folded, '\n') < 0 && findByte(folded, '\r') < 0 {
-								return nil, false, brkIdx, true, true
-							}
-							return folded, false, brkIdx, false, true
-						}
-						if c == '\r' && i+1 < len(b) && b[i+1] == '\n' && findByte(hval, '<') < 0 {
-							if n2, _, has2 := takeOperand(b[nxt:], ':'); has2 && isInjectedTrustOrResponseHeader(n2) {
-								return b[nxt:], false, brkIdx, false, true
-							}
-						}
-					}
-					if isMailTransitionHeader(hname) {
-						if n2, v2, has2 := takeOperand(b[nxt:], ':'); has2 {
-							n2t := trimScalar(n2)
-							firstLine2, _, _ := takeOperand(v2, '\n')
-							if eqFoldASCII(n2t, "bcc") || eqFoldASCII(n2t, "cc") ||
-								(eqFoldASCII(n2t, "to") && findByte(firstLine2, ',') >= 0 && countByteInSlice(firstLine2, '@') >= 2) {
-								return b[nxt:], false, brkIdx, false, true
-							}
-						}
-					}
-				}
-				return nil, false, 0, false, false
-			}
-			if c == '\r' && i+1 < len(b) && b[i+1] == '\n' {
-				i++
-			}
-			return b[i+1:], sawWideSpace, brkIdx, false, true
-		case c == '\v' || c == '\f':
-			if header == 2 {
-				return nil, false, 0, false, false
-			}
-			return b[i+1:], true, i, false, true
-		case c >= 0x80:
-			switch {
-			case operandStarts(b[i:], "\u0085"):
-				return b[i+2:], true, i, false, true
-			case operandStarts(b[i:], "\u2028"), operandStarts(b[i:], "\u2029"):
-				return b[i+3:], true, i, false, true
-			case operandStarts(b[i:], "\u3000"):
-				sawWideSpace = true
-				i += 2
-				continue
-			}
-			return nil, false, 0, false, false
-		case c == ':' && header == 0 && !isURL:
-			if headerTransitionName(b[:i]) {
-				header = 1
-			} else if compactHeaderToken(b[:i]) {
-				header = 2
-			} else {
-				return nil, false, 0, false, false
-			}
-		case header != 0:
-			if c < ' ' && c != '\t' || c == 127 {
-				return nil, false, 0, false, false
-			}
-		case !(sqlNameByte(c) || c == '-' || c == '.' || c == '~' || c == '/' || c == '@' || c == '=' || c == '+' || c == '?' || c == '&' || c == '%' || (isURL && c == ':')):
-			return nil, false, 0, false, false
-		}
-	}
-	return nil, false, 0, false, false
-}
-
-func compactHeaderToken(b []byte) bool {
-	if len(b) < 1 || len(b) > 32 || !isASCIIAlphaByte(b[0]) {
-		return false
-	}
-	for _, c := range b[1:] {
-		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '-' {
-			return false
-		}
-	}
-	return true
-}
-
-func headerTransitionTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKind, bool) {
-	if sc.TrackHasFlag(ragel.TrackRaw, f.headerTransition) {
-		return ragel.TrackRaw, true
-	}
-	return ragel.TrackDecoded, sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, f.headerTransition)
-}
-
-func countByteInSlice(b []byte, target byte) int {
-	n := 0
-	for _, c := range b {
-		if c == target {
-			n++
-		}
-	}
-	return n
+	return secVecHeaderLinePlan.EvalBytes(b)
 }
 
 // Group spellings by the alphabet required in the current view.
@@ -340,62 +71,78 @@ const lineLookup = "${logback:"
 
 var encodedBreakSpecs = []miniMaskACPat{
 	{0, "%0d"}, {0, "%0a"}, {0, "%250d"}, {0, "%250a"},
-	{1, "\\u000d"}, {1, "\\u000a"}, {1, "\\r"}, {1, "\\n"},
+	{4, "\\u000d"}, {4, "\\u000a"}, {1, "\\r"}, {1, "\\n"},
 	{2, "%1b"},
 	{3, "%c2%85"}, {3, "%25c2%2585"}, {3, "%e2%80%a8"}, {3, "%e2%80%a9"},
 }
 
-var encodedBreaks = newMiniMaskAC(encodedBreakSpecs)
+var lineDictionary = func() []ragel.LiteralBit {
+	spec := []ragel.LiteralBit{{Bit: factLineLookup, Text: lineLookup}}
+	for _, p := range encodedBreakSpecs {
+		spec = append(spec, ragel.LiteralBit{Bit: factLineBase + p.bit, Text: p.lit})
+	}
+	return spec
+}()
+var lineOnly = fieldplan.CompileFieldLiterals(lineDictionary)
 
 const (
 	linePercent uint64 = 1 << iota
 	lineSlash
 	lineEscape
 	lineUnicode
-	lineBreaks = linePercent | lineSlash | lineUnicode
+	lineJSON
+	lineLookupHit
+	lineBreaks = linePercent | lineSlash | lineUnicode | lineJSON
 )
 
-func (f literalEvidence) hasLineLookup(b []byte) bool {
-	if f.known && f.size == len(b) {
-		return f.bits&(1<<factLineLookup) != 0
-	}
-	return containsFoldSlice(b, lineLookup)
+type lineProjection struct {
+	bits        uint64
+	low         uint64
+	high, slash bool
 }
 
-func encodedLineFacts(b []byte, m *[4]uint64) uint64 {
-	return literalEvidence{}.lineFacts(b, m)
+func lineBreakEncodedPossible(m *[4]uint64) bool {
+	if maskHas(m, '%') &&
+		((maskHas(m, '0') && (maskLetter(m, 'a') || maskLetter(m, 'd'))) ||
+			(maskHas(m, '1') && maskLetter(m, 'b')) ||
+			(maskHas(m, '2') && maskHas(m, '8') &&
+				((maskLetter(m, 'c') && maskHas(m, '5')) ||
+					(maskLetter(m, 'e') && maskHas(m, '0') && maskLetter(m, 'a'))))) {
+		return true
+	}
+	if maskHas(m, '\\') &&
+		(maskLetter(m, 'r') || maskLetter(m, 'n') ||
+			(maskLetter(m, 'u') && maskHas(m, '0') && (maskLetter(m, 'a') || maskLetter(m, 'd')))) {
+		return true
+	}
+	return maskHas(m, '$') && maskHas(m, '{') && maskHas(m, ':') && maskLetter(m, 'l')
 }
 
-func (f literalEvidence) lineFacts(b []byte, m *[4]uint64) uint64 {
-	var eligible uint64
-	if m == nil || maskHas(m, '%') && maskHas(m, '0') && (maskLetter(m, 'a') || maskLetter(m, 'd')) {
-		eligible |= linePercent
+// The wire and normalized track share their stream's passive word and
+// alphabet. Independent spellings without an alphabet collect both together.
+func (f literalEvidence) projectLine(b []byte, m *[4]uint64) lineProjection {
+	if len(b) == 0 {
+		return lineProjection{}
 	}
-	if m == nil || maskHas(m, '\\') {
-		eligible |= lineSlash
+	var bits uint64
+	if m == nil {
+		local := computeBytePresenceMask(b)
+		m = &local
+		if lineBreakEncodedPossible(m) {
+			bits, _ = lineOnly.MatchesMasked(b, m)
+		}
+	} else if f.known && f.size == len(b) {
+		bits = f.bits
+	} else if lineBreakEncodedPossible(m) {
+		bits, _ = lineOnly.MatchesMasked(b, m)
 	}
-	if m == nil || maskHas(m, '%') && (maskLetter(m, 'c') || maskLetter(m, 'e')) {
-		eligible |= lineUnicode
+	return lineProjection{
+		bits: bits >> factLineBase & (lineLookupHit | lineEscape | lineBreaks),
+		low:  m[0], high: m[2]|m[3] != 0, slash: maskHas(m, '\\'),
 	}
-	const esc = 1<<'%' | 1<<'1'
-	if m == nil || m[0]&esc == esc && maskLetter(m, 'b') {
-		eligible |= lineEscape
-	}
-	if eligible == 0 {
-		return 0
-	}
-	if f.known && f.size == len(b) {
-		return f.bits >> factLineBase & eligible
-	}
-	return encodedBreaks.matchesMasked(b, m) & eligible
 }
 
-// encodedCRLFScalarProof detects multi-encoded CRLF header/HTML splitting,
-// Logback JNDI-style lookups, non-SGR terminal escapes, fullwidth CRLF,
-// newline parameter forging, and 2nd-line log entry forging.
-func encodedCRLFScalarProof(raw, dec []byte, isJSONStr bool) scalarProof {
-	return encodedCRLFTracks(raw, dec, isJSONStr, nil, nil)
-}
+func (v lineProjection) hasBreak() bool { return v.low&(1<<'\r'|1<<'\n') != 0 }
 
 func encodedCRLFTracks(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64) scalarProof {
 	return encodedCRLFWithJSON(raw, dec, isJSONStr, rm, dm, nil)
@@ -404,89 +151,91 @@ func encodedCRLFTracks(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64) scala
 // jsonView is supplied only for a completed, case-preserving JSON
 // projection. A generic decoded track may contain other transforms.
 func encodedCRLFWithJSON(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64, jsonView []byte) scalarProof {
-	return checkLineViews(raw, dec, isJSONStr, rm, dm, jsonView, literalEvidence{}, literalEvidence{})
+	return (*fieldProjections)(nil).checkLineViews(raw, dec, isJSONStr, rm, dm, jsonView, literalEvidence{}, literalEvidence{})
 }
 
-func streamedLineProof(sc *ragel.Scratch, raw, dec []byte, isJSONStr bool) scalarProof {
-	st := &sc.Stats
-	r := trackLiterals(sc, ragel.TrackRaw, len(raw))
-	var d literalEvidence
-	if len(dec) > 0 {
-		d = trackLiterals(sc, ragel.TrackDecoded, len(dec))
-	}
-	return checkLineViews(raw, dec, isJSONStr, &st.RawByteMask, &st.NormByteMask, nil, r, d)
-}
-
-func checkLineViews(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64, jsonView []byte, r, d literalEvidence) scalarProof {
+func (views *fieldProjections) checkLineViews(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64, jsonView []byte, r, d literalEvidence) scalarProof {
 	if len(raw) < 6 || len(raw) > 1536 {
 		return scalarProof{}
 	}
-	const lookup = 1<<'$' | 1<<':'
-	if (rm == nil || rm[0]&lookup == lookup) && r.hasLineLookup(raw) ||
-		len(dec) > 0 && (dm == nil || dm[0]&lookup == lookup) && d.hasLineLookup(dec) {
+	wire, norm := r.projectLine(raw, rm), d.projectLine(dec, dm)
+	rawFacts, decFacts := wire.bits, norm.bits
+	if (rawFacts|decFacts)&lineLookupHit != 0 {
 		return scalarProof{ClassCRLF, "logback_lookup"}
 	}
-	rawFacts := r.lineFacts(raw, rm)
-	var decFacts uint64
-	if len(dec) != 0 {
-		decFacts = d.lineFacts(dec, dm)
-	}
-	if (rawFacts|decFacts)&lineEscape != 0 {
+	if (rawFacts|decFacts)&lineEscape != 0 || wire.low&(1<<0x1b) != 0 || norm.low&(1<<0x1b) != 0 {
 		src := raw
-		if decFacts&lineEscape != 0 {
+		if decFacts&lineEscape != 0 || norm.low&(1<<0x1b) != 0 {
 			src = dec
 		}
 		if nonSGRTerminalEscape(src) {
 			return scalarProof{ClassCRLF, "terminal_escape"}
 		}
 	}
-	if len(raw) <= 512 && (rm == nil && hasHighByte(raw) || rm != nil && rm[2]|rm[3] != 0) {
+	if len(raw) <= 512 && wire.high {
 		if p := fullwidthOrUnicodeCRLF(raw); p.family != "" {
 			return p
 		}
 	}
-	if len(dec) > 0 && len(dec) <= 512 && (dm == nil && hasHighByte(dec) || dm != nil && dm[2]|dm[3] != 0) {
+	if len(dec) <= 512 && norm.high {
 		if p := fullwidthOrUnicodeCRLF(dec); p.family != "" {
 			return p
 		}
 	}
-	hasRawBreak := rm != nil && rm[0]&(1<<'\r'|1<<'\n') != 0 ||
-		rm == nil && (findByte(raw, '\r') >= 0 || findByte(raw, '\n') >= 0)
-	if !hasRawBreak && (rawFacts|decFacts)&lineBreaks == 0 {
+	if !wire.hasBreak() && (rawFacts|decFacts)&lineBreaks == 0 {
 		return scalarProof{}
 	}
 	view := raw
-	var buf1 [1536]byte
-	var buf2 [1536]byte
-	if (isJSONStr || containsFoldSlice(raw, `\u000d`) || containsFoldSlice(raw, `\u000a`)) && findByte(raw, '\\') >= 0 {
+	var buf1, buf2 [1536]byte
+	var viewMask [4]uint64
+	hasViewMask := false
+	if wire.slash && (isJSONStr || rawFacts&lineJSON != 0) {
 		if jsonView != nil {
 			view = jsonView
-		} else if v, ok := decodeJSONField(raw, buf1[:0], false); ok {
+		} else if v, ok := views.readJSON(raw, buf1[:0], false); ok {
 			view = v
 		}
-	} else if findByte(raw, '%') >= 0 {
-		if v, ok := singlePercentDecodeUTF8(raw, !isJSONStr, buf1[:0]); ok {
+	} else if wire.low&(1<<'%') != 0 {
+		p := containerPlan
+		if !isJSONStr {
+			p = formContainerPlan
+		}
+		if v, ok := p.Decode(buf1[:0], raw, &viewMask); ok {
 			view = v
-		} else if len(dec) > 0 && (findByte(dec, '\r') >= 0 || findByte(dec, '\n') >= 0 || decFacts&lineBreaks != 0) {
+			hasViewMask = true
+		} else if norm.hasBreak() || decFacts&lineBreaks != 0 {
 			view = dec
 		}
-	} else if len(dec) > 0 && (findByte(dec, '\r') >= 0 || findByte(dec, '\n') >= 0) {
+	} else if norm.hasBreak() {
 		view = dec
 	}
-	for round := 0; round < 2; round++ {
-		if encodedLineFacts(view, nil)&(linePercent|lineUnicode) != 0 {
-			dst := buf2[:0]
-			if round == 1 {
-				dst = buf1[:0]
-			}
-			if v, ok := singlePercentDecodeUTF8(view, false, dst); ok && len(v) < len(view) {
-				view = v
-				continue
-			}
+
+	// Only a new spelling needs a fresh projection. Both committed
+	// tracks have already passed their wide-character checks above.
+	current, independent := wire, false
+	if len(view) > 0 && len(view) == len(dec) && &view[0] == &dec[0] {
+		current = norm
+	} else if len(view) != len(raw) || &view[0] != &raw[0] {
+		var vm *[4]uint64
+		if hasViewMask {
+			vm = &viewMask
 		}
-		break
+		current, independent = literalEvidence{}.projectLine(view, vm), true
 	}
-	if len(view) <= 512 && hasHighByte(view) {
+	for round := 0; round < 2 && current.bits&(linePercent|lineUnicode) != 0; round++ {
+		dst := buf2[:0]
+		if round == 1 {
+			dst = buf1[:0]
+		}
+		var roundMask [4]uint64
+		v, ok := singlePercentDecodeUTF8Masked(view, false, dst, &roundMask)
+		if !ok || len(v) >= len(view) {
+			break
+		}
+		view, independent = v, true
+		current = literalEvidence{}.projectLine(view, &roundMask)
+	}
+	if independent && len(view) <= 512 && current.high {
 		if p := fullwidthOrUnicodeCRLF(view); p.family != "" {
 			return p
 		}
@@ -914,12 +663,10 @@ func looksLikeForgedLogEntry(b []byte) bool {
 	}
 	// 1. Bracketed severity record: [ERROR] <msg>, [WARN] <msg>, [INFO] <msg>, [AUDIT] <msg>, [CRITICAL] <msg>
 	if b[0] == '[' {
-		for _, sev := range [...]string{"[error] ", "[warn] ", "[warning] ", "[info] ", "[critical] ", "[fatal] ", "[audit] ", "[security] "} {
-			if sliceHasPrefixASCII(b, sev) {
-				msg := skipHorizontalWS(b[len(sev):])
-				if len(msg) >= 3 && isASCIIAlphaByte(msg[0]) {
-					return true
-				}
+		if bits, end := forgedLogSeverityPrefix.LongestPrefix(b); bits != 0 {
+			msg := skipHorizontalWS(b[end:])
+			if len(msg) >= 3 && isASCIIAlphaByte(msg[0]) {
+				return true
 			}
 		}
 	}

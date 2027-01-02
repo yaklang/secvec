@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/secvec/morpheme"
+import (
+	"github.com/yaklang/minirehs/morpheme"
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
 
 // Classify the grammatical role of a verified argument group. These
 // roles are features only. Neither a vocabulary hit nor the control
@@ -32,7 +35,7 @@ func attachedOperation(a []morpheme.ArgumentWord) bool {
 		return false
 	}
 	if len(a) == 4 {
-		return shellOperation(a[2].NameBytes())
+		return fieldplan.TokenUnit(a[2].NameBytes()).HasAny(fieldplan.UnitOperation)
 	}
 	if len(a) != 5 || a[3].Kind != morpheme.WordModifier || a[3].HasSuffix() || a[3].Op != morpheme.OpSub || a[3].EscapedGap {
 		return false
@@ -65,7 +68,7 @@ func controlledScalar(a []morpheme.ArgumentWord) bool {
 		// A single ampersand alone also joins ordinary keys. Require
 		// a matching terminal and a complete no-argument operation.
 		return a[3].Kind == morpheme.WordBoundary && a[3].Op == a[1].Op &&
-			shellOperation(a[2].NameBytes())
+			fieldplan.TokenUnit(a[2].NameBytes()).HasAny(fieldplan.UnitOperation)
 	}
 	return false
 }
@@ -96,7 +99,7 @@ func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 		if n == 3 && nativeStatus(a[2].NameBytes()) {
 			return directInvocation
 		}
-		if n == 8 && nativeProgram(a[2].NameBytes()) == "schtasks" && nativeModifier(&a[3], "create") {
+		if n == 8 && fieldplan.NativeProgram(a[2].NameBytes()) == "schtasks" && nativeModifier(&a[3], "create") {
 			var name, receiver bool
 			for i := 4; i < n; i += 2 {
 				switch {
@@ -122,7 +125,7 @@ func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 	// with an unfinished statement cannot supply this role.
 	if n == 3 && !l.Interrupted && head.Kind == morpheme.WordSymbol &&
 		a[1].Kind == morpheme.WordModifier && a[1].Op == morpheme.OpSub && !a[1].HasSuffix() &&
-		a[2].Kind == morpheme.WordQuoted && launchExecutable(head.NameBytes()) == "php" && a[1].Is("r") &&
+		a[2].Kind == morpheme.WordQuoted && fieldplan.ProgramClass(head.NameBytes()) == "php" && a[1].Is("r") &&
 		l.Final.Punct(l.Final.Len()-1) == ';' {
 		if count, join := l.Final.PrefixedCalls(); count > 0 &&
 			(l.Final.WordIs(0, "echo") || l.Final.WordIs(0, "print") && join != ',') {
@@ -162,7 +165,7 @@ func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 	case 0:
 		// A symbol followed by a delimiter and a second symbol
 		// is also an ordinary pair of field labels.
-		if (i == 0 || head.Kind == morpheme.WordNumber || head.Kind == morpheme.WordOctets) && shellOperation(cmd.NameBytes()) {
+		if (i == 0 || head.Kind == morpheme.WordNumber || head.Kind == morpheme.WordOctets) && fieldplan.TokenUnit(cmd.NameBytes()).HasAny(fieldplan.UnitOperation) {
 			return controlledInvocation
 		}
 	case 1:

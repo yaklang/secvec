@@ -1107,7 +1107,7 @@ CPU and allocation figures include background work.
 ### Measuring single-worker HTTP throughput
 
 ```sh
-go test -tags minirehs_regions -run '^$' -bench '^BenchmarkHTTPInline$' -cpu 1 -benchmem .
+go test -tags minirehs_regions -run '^$' -bench '^BenchmarkHTTPInline$' -cpu 1 -benchmem ./secvec_tests
 go run -tags minirehs_regions ./cmd/secvec-http-bench -runs 3 < labelled.jsonl
 ```
 

@@ -2,38 +2,17 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
-// All one-layer transports use a compiled Minirehs byte action table.
-// URI, form, cookie, and permissive container views have different
-// contracts for plus, invalid triplets, controls and escaped NULs.
 var (
-	percentControls = [4]uint64{0xffffffff &^ (1<<'\t' | 1<<'\r' | 1<<'\n'), 1 << 63}
-	uriTextPlan     = ragel.CompilePercentPlan(ragel.PercentOptions{RequireUTF8: true, Reject: percentControls})
-	formTextPlan    = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, RequireUTF8: true, Reject: percentControls})
-	uriProofPlan    = ragel.CompilePercentPlan(ragel.PercentOptions{PreserveEscapedNUL: true, Reject: percentControls})
-	formProofPlan   = ragel.CompilePercentPlan(ragel.PercentOptions{PlusAsSpace: true, PreserveEscapedNUL: true, Reject: percentControls})
-	containerPlan   = ragel.CompilePercentPlan(ragel.PercentOptions{AllowMalformed: true})
+	percentControls = fieldplan.PercentDecoders().Controls
+	uriTextPlan     = fieldplan.PercentDecoders().URIText
+	formTextPlan    = fieldplan.PercentDecoders().FormText
+	uriProofPlan    = fieldplan.PercentDecoders().URIProof
+	formProofPlan   = fieldplan.PercentDecoders().FormProof
+	containerPlan   = fieldplan.PercentDecoders().Container
 )
-
-// The current field must own sc. A raw subspan or a second transport
-// layer must use singlePercentDecodeUTF8 instead.
-func fieldPercentText(sc *ragel.Scratch, raw []byte, form bool, dst []byte) ([]byte, bool) {
-	plan := uriTextPlan
-	if form {
-		plan = formTextPlan
-	}
-	if sc != nil && len(raw) == sc.Stats.BytesTotal && (len(raw) <= 16384 || cap(dst) >= len(raw)) {
-		if v, ok := plan.Borrow(sc); ok {
-			return v, true
-		}
-	}
-	return singlePercentDecodeUTF8(raw, form, dst)
-}
-
-func maskHas(m *[4]uint64, c byte) bool {
-	return m[c>>6]&(uint64(1)<<(c&63)) != 0
-}
 
 // Case-preserving views may contain either ASCII case. The mask is a
 // necessary condition only. Exact matching still decides the outcome.
@@ -47,6 +26,10 @@ func decodeHexNibble(c byte) byte {
 }
 
 func singlePercentDecodeUTF8(raw []byte, queryPlus bool, dst []byte) ([]byte, bool) {
+	return singlePercentDecodeUTF8Masked(raw, queryPlus, dst, nil)
+}
+
+func singlePercentDecodeUTF8Masked(raw []byte, queryPlus bool, dst []byte, mask *[4]uint64) ([]byte, bool) {
 	if cap(dst) < len(raw) {
 		if len(raw) > 16384 {
 			return nil, false
@@ -57,7 +40,7 @@ func singlePercentDecodeUTF8(raw []byte, queryPlus bool, dst []byte) ([]byte, bo
 	if queryPlus {
 		plan = formTextPlan
 	}
-	out, ok := plan.Decode(dst, raw, nil)
+	out, ok := plan.Decode(dst, raw, mask)
 	if !ok {
 		return nil, false
 	}
@@ -80,12 +63,16 @@ func isSafeJSONUnicodeCodepoint(cp uint16) bool {
 const (
 	jsonNoExemption = 1 << iota
 	jsonInvalidUnit
+	jsonEscapedLF
 )
 
 // These are policy tags on escape events, not on literal unescaped bytes.
 // A structural proof can use line and formatting code points. The stricter
 // data-only interpretation rejects them and escaped identifier characters.
 func jsonUnitTags(cp uint16) uint8 {
+	if cp == '\n' {
+		return jsonNoExemption | jsonEscapedLF
+	}
 	if isSafeJSONUnicodeCodepoint(cp) {
 		return 0
 	}
@@ -101,9 +88,17 @@ func compileFieldEscapes(o ragel.EscapeOptions) *ragel.EscapePlan {
 	o.Codes = []ragel.EscapeCode{
 		{Code: '"', Value: '"'}, {Code: '\\', Value: '\\'}, {Code: '/', Value: '/'},
 		{Code: 'b', Value: '\b', Tags: jsonNoExemption}, {Code: 'f', Value: '\f', Tags: jsonNoExemption},
-		{Code: 'n', Value: '\n'}, {Code: 'r', Value: '\r'}, {Code: 't', Value: '\t'},
+		{Code: 'n', Value: '\n', Tags: jsonEscapedLF}, {Code: 'r', Value: '\r'}, {Code: 't', Value: '\t'},
 	}
-	p, err := ragel.CompileEscapePlan(o)
+	var p *ragel.EscapePlan
+	var err error
+	if o.ByteOnly {
+		p, err = ragel.CompileEscapePlan(o)
+	} else {
+		// Both consumers use one emitted view. The strict projection rejects
+		// every surrogate and escaped zero by tag before exposing the bytes.
+		p, err = ragel.CompileUTF16Escapes(o, ragel.UTF16Emission{EscapedNUL: "%00", PreserveUnpaired: true})
+	}
 	if err != nil {
 		panic(err)
 	}
@@ -123,10 +118,10 @@ func jsonFieldResult(data []byte, tags uint8, ok, benign bool) ([]byte, bool) {
 	return data, true
 }
 
-func decodeJSONField(raw []byte, dst []byte, benign bool) ([]byte, bool) {
+func decodeJSONSpelling(raw, dst []byte) ([]byte, uint8, bool) {
 	if cap(dst)-len(dst) < len(raw) {
 		if len(raw) > 16384 {
-			return nil, false
+			return nil, 0, false
 		}
 		if cap(dst) < len(raw) {
 			dst = make([]byte, 0, len(raw))
@@ -136,6 +131,5 @@ func decodeJSONField(raw []byte, dst []byte, benign bool) ([]byte, bool) {
 			dst = buf
 		}
 	}
-	b, tags, ok := jsonFieldPlan.Decode(dst, raw, nil)
-	return jsonFieldResult(b, tags, ok, benign)
+	return jsonFieldPlan.Decode(dst, raw, nil)
 }

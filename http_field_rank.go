@@ -114,10 +114,15 @@ func (r HTTPFieldRanking) SupportsRisk() bool {
 	return r.Wire.SupportsRisk() || r.Profile.SupportsRisk() || r.Alternate.SupportsRisk()
 }
 
-// Keep the original activation, document and escape coordinates. Change
-// only morphology and the signed transition and sketch blocks. This is a
-// projection of the observed bytes, not a second payload classification.
-func fieldRankVectors(v *HTTPParamVector, p *StructureProjection) (wire [128]float32, profile [88]float32) {
+// FieldRankVectors projects a committed field and its structural evidence
+// into the wire and profile inputs. It retains activation, document and
+// escape coordinates. It does not decide whether the field is eligible.
+// Missing inputs produce zero vectors.
+func (p *StructureProjection) FieldRankVectors(v *HTTPParamVector) (wire [128]float32, profile [88]float32) {
+	if p == nil || v == nil {
+		return
+	}
+
 	copy(wire[:88], v[:88])
 	copy(wire[88:104], p.Sequence[16:32])
 	copy(wire[104:120], p.Sequence[48:64])
@@ -134,14 +139,25 @@ func fieldRankVectors(v *HTTPParamVector, p *StructureProjection) (wire [128]flo
 	return
 }
 
-func (m *HTTPFieldRankModel) score(v *HTTPRegion, p *StructureProjection) (r HTTPFieldRank) {
+// RankField evaluates a retained value and its corresponding observation.
+// Both must come from the same field under FieldRankStructure. Call
+// RankSelected to enforce workspace eligibility and selection coverage.
+// Margins are distances from the model cuts.
+func (m *HTTPFieldRankModel) RankField(v *HTTPRegion, p *StructureProjection) (r HTTPFieldRank) {
+	if v == nil {
+		return
+	}
+
 	r.Index, r.Location = v.Index, v.Location
+	if m == nil || len(m.pairs) == 0 || p == nil || v.Identifier {
+		return
+	}
 	r.Hypothesis = p.FieldIsHypothesis()
 	r.Limited = p.Limited()
 	if !p.Field.Complete() || !p.Field.HasSequence() || p.Sequence[92] != 1 {
 		return r
 	}
-	wire, profile := fieldRankVectors(&v.Vector, p)
+	wire, profile := p.FieldRankVectors(&v.Vector)
 	var a, b, alt [maxRankReplicas]float64
 	for j, f := range m.pairs {
 		a[j] = f.wire.margin(wire[:]) - f.wire.weak
@@ -197,7 +213,7 @@ func (m *HTTPFieldRankModel) RankSelected(w *HTTPRegionWorkspace, visit func(HTT
 			out.Scalars++
 			r.Scalar = true
 		} else if p, ok := w.borrowRegionStructure(j); ok {
-			r = m.score(v, p)
+			r = m.RankField(v, p)
 		}
 		if r.Hypothesis {
 			out.Hypotheses++

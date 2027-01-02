@@ -258,110 +258,6 @@ SV_AVX2_INLINE void sv_axpy_f32_avx2(float* __restrict__ y, float a, const float
 }
 #endif
 
-static uint64_t sv_lexical_hash(uint64_t x) {
-    x = (x ^ (x >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
-    x = (x ^ (x >> 27)) * UINT64_C(0x94d049bb133111eb);
-    return x ^ (x >> 31);
-}
-
-// Same byte folding as lexicalByte in Go. Keeping the full byte range
-// avoids locale-dependent case conversion, including for non-ASCII data.
-static const uint8_t sv_lexical_bytes[256] = {
-      0,   1,   2,   3,   4,   5,   6,   7,   8,  32,  32,  11,  12,  32,  14,  15,
-     16,  17,  18,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31,
-     32,  33,  34,  35,  36,  37,  38,  39,  40,  41,  42,  43,  44,  45,  46,  47,
-     48,  49,  50,  51,  52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,  63,
-     64,  97,  98,  99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
-    112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122,  91,  92,  93,  94,  95,
-     96,  97,  98,  99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
-    112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127,
-    128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143,
-    144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159,
-    160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175,
-    176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191,
-    192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207,
-    208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223,
-    224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239,
-    240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255,
-};
-
-SV_ALWAYS_INLINE uint16_t sv_lexical_key(uint64_t x) {
-    uint64_t h = sv_lexical_hash(x);
-    return (uint16_t)((h & 16383) | ((h >> 63) << 15));
-}
-
-SV_ALWAYS_INLINE void sv_lexical_pair(uint64_t gram, uint16_t* out) {
-    out[0] = sv_lexical_key(gram + UINT64_C(0x9e3779b97f4a7c15));
-    out[1] = sv_lexical_key(gram + UINT64_C(0xd6e8feb86659fd93));
-}
-
-// Slide a five-byte window over the dense prefix and retain the exact
-// marker, byte order and signed hashes of the shorter grams.
-SV_ALWAYS_INLINE uint64_t sv_lexical_prefix(const uint8_t* p) {
-    return ((uint64_t)sv_lexical_bytes[p[0]] << 16) |
-           ((uint64_t)sv_lexical_bytes[p[1]] << 8) | sv_lexical_bytes[p[2]];
-}
-
-SV_ALWAYS_INLINE void sv_lexical_window(uint64_t window, uint16_t* out) {
-    uint64_t x = (UINT64_C(1) << 40) | (window & UINT64_C(0xffffffffff));
-    sv_lexical_pair(x >> 16, out);
-    sv_lexical_pair(x >> 8, out + 2);
-    sv_lexical_pair(x, out + 4);
-}
-
-SV_ALWAYS_INLINE int sv_lexical_collect(const uint8_t* p, size_t length, uint16_t* features) {
-    if (length < 3)
-        return 0;
-    uint64_t window = sv_lexical_prefix(p);
-    uint16_t* out = features;
-    if (length >= 99) {
-        for (size_t i = 3; i < 67; i += 2) {
-            window = (window << 16) | ((uint64_t)sv_lexical_bytes[p[i]] << 8) |
-                     sv_lexical_bytes[p[i + 1]];
-            sv_lexical_window(window, out);
-            out += 6;
-        }
-        p += 64;
-        length -= 64;
-        size_t step = 1 + (length - 3) / 64;
-        if (step > 1) {
-            // step * 64 > length - 3, so there are at most 64 more samples.
-            for (size_t i = 0; i <= length - 3; i += step) {
-                if (i)
-                    window = sv_lexical_prefix(p + i);
-                if (length - i < 5) {
-                    uint64_t gram = (UINT64_C(1) << 24) | (window & 0xffffff);
-                    sv_lexical_pair(gram, out);
-                    out += 2;
-                    if (length - i == 4) {
-                        sv_lexical_pair((gram << 8) | sv_lexical_bytes[p[i + 3]], out);
-                        out += 2;
-                    }
-                    break;
-                }
-                sv_lexical_window((window << 16) | ((uint64_t)sv_lexical_bytes[p[i + 3]] << 8) |
-                                  sv_lexical_bytes[p[i + 4]], out);
-                out += 6;
-            }
-            return (int)(out - features);
-        }
-    }
-    if (length > 3) {
-        window = (window << 8) | sv_lexical_bytes[p[3]];
-        for (size_t i = 4; i < length; ++i) {
-            window = (window << 8) | sv_lexical_bytes[p[i]];
-            sv_lexical_window(window, out);
-            out += 6;
-        }
-        uint64_t gram = (UINT64_C(1) << 32) | (window & UINT64_C(0xffffffff));
-        sv_lexical_pair(gram >> 8, out);
-        sv_lexical_pair(gram, out + 2);
-        out += 4;
-    }
-    sv_lexical_pair((UINT64_C(1) << 24) | (window & 0xffffff), out);
-    return (int)(out - features) + 2;
-}
-
 static inline int sv_has_lexical(const sv_infer_ctx_t* ctx) {
 #if SV_LEXICAL_HALF
     if (ctx->lexicalIndex) return 1;
@@ -369,12 +265,10 @@ static inline int sv_has_lexical(const sv_infer_ctx_t* ctx) {
     return ctx->lexicalWeights != NULL;
 }
 
-static void sv_lexical_project(const sv_infer_ctx_t* ctx, const uint8_t* bytes, size_t length,
-                               float* residual) {
-    if (length < 3 || !sv_has_lexical(ctx))
-        return;
-    uint16_t features[96 * 6];
-    int count = sv_lexical_collect(bytes, length, features);
+static void sv_lexical_project(const sv_infer_ctx_t* ctx, sv_key_row_t* keys, float* residual) {
+    int count = keys->count;
+    if (count <= 0) return;
+    uint16_t* features = keys->index;
     float scale = ctx->lexicalScale / (float)sqrt((double)count);
     // Normalize with the full feature count. Empty buckets add zero to
     // every class. Compact in order, preserving signs and multiplicities.
@@ -3183,18 +3077,13 @@ void sv_predict_heads_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
 // A zero primitive score alone cannot certify a benign classification. Only
 // reuse a complete verdict for an identical vector under the same model. A
 // scratch is exclusively owned throughout inference, including an entire batch.
-int sv_predict_checked(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, const uint8_t* payload,
-                       size_t length) {
-    return sv_predict_observed(ctx, sc, payload, length, NULL);
-}
-
-int sv_predict_observed(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, const uint8_t* payload,
-                        size_t length, double* observed) {
+int sv_predict_observed(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
+                        sv_key_row_t* keys, double* observed) {
     if (observed != NULL)
         observed[0] = -1; // A verdict cache hit has no underlying score rows.
-    if (length && sv_has_lexical(ctx)) {
+    if (keys && sv_has_lexical(ctx)) {
         float residual[64] = {0};
-        sv_lexical_project(ctx, payload, length, residual);
+        sv_lexical_project(ctx, keys, residual);
         if (sv_forward_scratch(ctx, sc, residual, SV_FAST_VERDICT, observed) != SV_NEAR_TIE)
             return 0;
         // Prototype products are dead after the forward pass.
@@ -3208,7 +3097,7 @@ int sv_predict_observed(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, const
         return 0;
     }
     if (sv_forward_scratch(ctx, sc, NULL, SV_FAST_VERDICT, observed) == SV_NEAR_TIE) {
-        if (length)
+        if (keys)
             memset(sc->dots, 0, 64 * sizeof(float));
         return 1; // Never cache an unresolved tie.
     }
@@ -3227,40 +3116,22 @@ int sv_predict_observed(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, const
     return 0;
 }
 
-void sv_predict_verdict_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, const uint8_t* payload,
-                                size_t length) {
-    (void)sv_predict_checked(ctx, sc, payload, length);
-}
-
 size_t sv_predict_2x_checked(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
                              const float* vecs, size_t first, size_t count, sv_infer_out_t* results,
-                             const sv_infer_ctx_t* vectorCtx, const uint8_t* bytes, const size_t* ends) {
+                             const sv_infer_ctx_t* vectorCtx, sv_key_row_t* rows) {
     int width = ctx->D < 128 ? ctx->D : 128;
     if (ctx->D > width) {
         memset(sc->rawIn + width, 0, (ctx->D - width) * sizeof(float));
     }
     for (size_t i = first; i < count; i++) {
         memcpy(sc->rawIn, vecs + i * 128, width * sizeof(float));
-        size_t start = i && ends ? ends[i - 1] : 0;
-        size_t length = ends ? ends[i] - start : 0;
-        int tie = sv_predict_checked(length ? ctx : vectorCtx, sc, length ? bytes + start : NULL, length);
+        sv_key_row_t* keys = rows && rows[i].count >= 0 ? &rows[i] : NULL;
+        int tie = sv_predict_observed(keys ? ctx : vectorCtx, sc, keys, NULL);
         results[i] = sc->outMeta;
         if (tie)
             return i;
     }
     return count;
-}
-
-void sv_predict_2x_batch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, const float* vecs, size_t count,
-                         sv_infer_out_t* results, const sv_infer_ctx_t* vectorCtx, const uint8_t* bytes,
-                         const size_t* ends) {
-    size_t first = 0;
-    while (first < count) {
-        size_t tie = sv_predict_2x_checked(ctx, sc, vecs, first, count, results, vectorCtx, bytes, ends);
-        if (tie == count)
-            break;
-        first = tie + 1;
-    }
 }
 
 SV_ALWAYS_INLINE void sv_v3_forward_batch_impl(

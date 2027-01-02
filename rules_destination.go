@@ -1,8 +1,10 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"unicode/utf8"
 
-import "unicode/utf8"
+	"github.com/yaklang/minirehs/ragel"
+)
 
 // A destination is a whole scalar, never a substring in a document,
 // authority-like field name, or sequence of fragments from multiple tracks.
@@ -15,13 +17,21 @@ const (
 )
 
 func destinationProof(b []byte, use destinationUse, origin []byte) scalarProof {
+	return (*referenceField)(nil).proof(b, use, origin)
+}
+
+func (r *referenceField) proof(b []byte, use destinationUse, origin []byte) scalarProof {
 	if len(b) < 6 || len(b) > maxProofBytes {
 		return scalarProof{}
 	}
-	if internalEndpoint(b, use) {
+	if r == nil {
+		r = &referenceField{}
+	}
+	f := r.read(b)
+	if projectedEndpoint(b, use, f) {
 		return scalarProof{ClassSSRF, "internal_endpoint"}
 	}
-	if edge := navigationEdge(b, use, origin); edge != "" {
+	if edge := projectedNavigationEdge(b, use, origin, f); edge != "" {
 		if edge == "delegated_service" {
 			return scalarProof{ClassSSRF, edge}
 		}
@@ -30,37 +40,11 @@ func destinationProof(b []byte, use destinationUse, origin []byte) scalarProof {
 	return scalarProof{}
 }
 
-func schemeRelativeLoopbackEndpoint(b []byte) bool {
-	if !operandStarts(b, "//") && !operandStarts(b, "\\@") && !operandStarts(b, "/\\@") && !operandStarts(b, "\\\\@") {
+func projectedRelativeEndpoint(b []byte, f *ragel.ReferenceFacts) bool {
+	if f.DirectDirty || f.PathSpace || len(b)-f.Direct < 3 || f.Limit <= f.Direct || f.Limit-f.Direct > 128 {
 		return false
 	}
-	if operandStarts(b, "///") {
-		return false
-	}
-	i := 0
-	for i < len(b) && (b[i] == '/' || b[i] == '\\' || b[i] == '@') {
-		i++
-	}
-	rest := b[i:]
-	if len(rest) < 3 {
-		return false
-	}
-	end := len(rest)
-	for j, c := range rest {
-		if c <= ' ' || c == 127 || c == '<' || c == '>' || c == '"' || c == '\'' || c == 0x60 || c == '\\' {
-			return false
-		}
-		if end == len(rest) && (c == '/' || c == '?' || c == '#') {
-			end = j
-		}
-	}
-	if end == 0 || end > 128 {
-		return false
-	}
-	auth := rest[:end]
-	if at := findLastByte(auth, '@'); at >= 0 {
-		auth = auth[at+1:]
-	}
+	auth := b[max(f.Direct, f.DirectAt+1):f.Limit]
 	if len(auth) == 0 || !mayBeTrustIPAuthority(auth) {
 		return false
 	}
@@ -68,156 +52,129 @@ func schemeRelativeLoopbackEndpoint(b []byte) bool {
 	return addr.valid && (addr.scope == ipScopeLoopback || addr.scope == ipScopeMetadata)
 }
 
+var (
+	sensitiveLocalFileURIPrefix = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i:/etc/(?:passwd|shadow|hosts|group|crontab)|/proc/(?:self|1)/|/var/run/docker\.sock|/run/docker\.sock|/var/run/secrets/kubernetes\.io/|/android_asset/|/c:/windows/|/windows/(?:win\.ini|system32/))`,
+		}, 512)
+		if err != nil {
+			panic(err)
+		}
+		return c
+	}()
+	dictCommandVerbPrefix = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i:/(?:get|post|put|delete|head|info|stats|config|auth|set|eval) )`,
+		}, 256)
+		if err != nil {
+			panic(err)
+		}
+		return c
+	}()
+	encodedLeadingSlashPrefix = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i:%2f%2f|%5c%5c|/%5c|%5c/|%2f%5c|%5c%2f|%2f\\|\\%2f|%252f%252f|%255c%255c)`,
+		}, 256)
+		if err != nil {
+			panic(err)
+		}
+		return c
+	}()
+)
+
 func sensitiveLocalFileURI(path []byte) bool {
 	for _, c := range path {
 		if c <= ' ' || c == 127 || c == '<' || c == '>' || c == '"' || c == '\'' {
 			return false
 		}
 	}
-	for _, p := range [...]string{
-		"/etc/passwd", "/etc/shadow", "/etc/hosts", "/etc/group", "/etc/crontab",
-		"/proc/self/", "/proc/1/", "/var/run/docker.sock", "/run/docker.sock",
-		"/var/run/secrets/kubernetes.io/", "/android_asset/",
-		"/c:/windows/", "/windows/win.ini", "/windows/system32/",
-	} {
-		if sliceHasPrefixASCII(path, p) {
-			return true
-		}
-	}
-	return false
+	bits, _ := sensitiveLocalFileURIPrefix.LongestPrefix(path)
+	return bits != 0
 }
 
 func dictCommandVerbPath(path []byte) bool {
-	for _, v := range [...]string{"/get ", "/post ", "/put ", "/delete ", "/head ", "/info ", "/stats ", "/config ", "/auth ", "/set ", "/eval "} {
-		if sliceHasPrefixASCII(path, v) {
-			return true
-		}
-	}
-	return false
+	bits, _ := dictCommandVerbPrefix.LongestPrefix(path)
+	return bits != 0
 }
 
-func multiAtInternalAuthority(auth []byte) bool {
-	firstAt := findByte(auth, '@')
-	if firstAt < 0 {
-		return false
-	}
-	rem := auth
-	for len(rem) > 0 {
-		seg, tail, hasAt := takeOperand(rem, '@')
-		if !hasAt {
+func internalUserSegment(b []byte, f *ragel.ReferenceFacts) bool {
+	for i := f.Start; i < f.At; {
+		end := f.NextAt(i)
+		if end < i {
 			break
 		}
-		rem = tail
+		seg := b[i:end]
 		if len(seg) > 0 && mayBeTrustIPAuthority(seg) {
 			p := parseTrustIPToken(seg, false, false)
 			if p.valid && (p.scope == ipScopeLoopback || p.scope == ipScopePrivate || p.scope == ipScopeMetadata) {
 				return true
 			}
 		}
-	}
-	return false
-}
-
-func hasHexIPv4Authority(auth []byte) bool {
-	host, _, _ := takeOperand(auth, ':')
-	if sliceHasPrefixASCII(host, "0x") && len(host) >= 4 {
-		return true
-	}
-	rem := host
-	for len(rem) > 0 {
-		seg, tail, more := takeOperand(rem, '.')
-		if sliceHasPrefixASCII(seg, "0x") && len(seg) >= 3 {
-			return true
-		}
-		if !more {
-			break
-		}
-		rem = tail
+		i = end + 1
 	}
 	return false
 }
 
 func internalEndpoint(b []byte, use destinationUse) bool {
-	if len(b) > 0 && !isASCIIAlphaByte(b[0]) {
-		return schemeRelativeLoopbackEndpoint(b)
-	}
-	scheme, _, ok := takeOperand(b[:min(len(b), 17)], ':')
-	if !ok || len(scheme) < 2 {
-		return schemeRelativeLoopbackEndpoint(b)
-	}
-	rest := b[len(scheme)+1:]
-	if !operandStarts(rest, "//") {
+	f := destinationSyntax.Read(b)
+	return projectedEndpoint(b, use, &f)
+}
+
+func projectedEndpoint(b []byte, use destinationUse, f *ragel.ReferenceFacts) bool {
+	if f.Direct < 0 {
 		return false
 	}
-	if eqFoldASCII(scheme, "unix") || eqFoldASCII(scheme, "http+unix") {
-		return localSocketTarget(rest[2:])
+	if f.Relative {
+		return projectedRelativeEndpoint(b, f)
 	}
-	if eqFoldASCII(scheme, "file") && operandStarts(rest, "///") {
-		return sensitiveLocalFileURI(rest[2:])
+	if f.Scheme&referenceSocket != 0 {
+		return localSocketTarget(b[f.Direct:])
 	}
-	web := eqFoldASCII(scheme, "http") || eqFoldASCII(scheme, "https")
-	dictOrGopher := eqFoldASCII(scheme, "dict") || eqFoldASCII(scheme, "gopher")
-	fileTransfer := eqFoldASCII(scheme, "ftp") || eqFoldASCII(scheme, "tftp") || eqFoldASCII(scheme, "smb") || eqFoldASCII(scheme, "sftp")
-	if !web && !isAllowedSSRFScheme(scheme) && !fileTransfer && !eqFoldASCII(scheme, "redis") && !eqFoldASCII(scheme, "mysql") &&
-		!eqFoldASCII(scheme, "postgresql") && !eqFoldASCII(scheme, "mongodb") {
+	if f.Scheme&referenceFile != 0 {
+		return f.Direct < len(b) && b[f.Direct] == '/' && sensitiveLocalFileURI(b[f.Direct:])
+	}
+	if f.Status != 0 || f.DirectDirty || f.Direct != f.Start || f.Limit <= f.Start || f.Limit-f.Start > 320 {
 		return false
 	}
-	rest = rest[2:]
-	end := len(rest)
-	sawSpaceInPath := false
-	for i, c := range rest {
-		if c == ' ' && dictOrGopher && end < len(rest) {
-			sawSpaceInPath = true
-			continue
-		}
-		if c <= ' ' || c == 127 || c == '<' || c == '>' || c == '"' || c == '\'' || c == 0x60 || c == '\\' {
-			return false
-		}
-		if end == len(rest) && (c == '/' || c == '?' || c == '#') {
-			end = i
-		}
-	}
-	if end == 0 || end > 320 {
+	web := f.Scheme&referenceWeb != 0
+	dictOrGopher := f.Scheme&referenceCommand != 0
+	fileTransfer := f.Scheme&referenceTransfer != 0
+	path := b[f.Limit:]
+	if f.PathSpace && (!dictOrGopher || !dictCommandVerbPath(path)) {
 		return false
 	}
-	auth, path := rest[:end], rest[end:]
-	if sawSpaceInPath && !dictCommandVerbPath(path) {
-		return false
-	}
-	if multiAtInternalAuthority(auth) {
+	if f.At >= 0 && internalUserSegment(b, f) {
 		return true
 	}
-	if i := findLastByte(auth, '@'); i >= 0 {
-		auth = auth[i+1:]
-	}
+	auth := b[max(f.Start, f.At+1):f.Limit]
 	if len(auth) == 0 {
 		return false
 	}
-	if dictOrGopher {
-		if _, port, hasPort := takeOperand(auth, ':'); hasPort && connectionPort(port) && infrastructurePort(port) && len(path) > 1 && path[0] == '/' {
-			return true
-		}
+	h := &f.Host
+	if dictOrGopher && h.DecimalPort && !h.PaddedPort && infrastructurePort(auth[h.Colon+1:]) && len(path) > 1 && path[0] == '/' {
+		return true
 	}
 	authCheck := auth
 	var dotBuf [128]byte
 	if len(auth) >= 8 && len(auth) <= len(dotBuf) && auth[0] >= '0' && auth[0] <= '9' {
-		hostPart, portPart, hasPort := takeOperand(auth, ':')
+		hostPart := auth
+		if h.Colon >= 0 {
+			hostPart = auth[:h.Colon]
+		}
 		if len(hostPart) > 4 && hostPart[len(hostPart)-1] == '.' && hostPart[len(hostPart)-2] != '.' {
 			n := copy(dotBuf[:], hostPart[:len(hostPart)-1])
-			if hasPort {
-				dotBuf[n] = ':'
-				n++
-				n += copy(dotBuf[n:], portPart)
+			if h.Colon >= 0 {
+				n += copy(dotBuf[n:], auth[h.Colon:])
 			}
 			authCheck = dotBuf[:n]
 		}
 	}
 	if !mayBeTrustIPAuthority(authCheck) {
-		return serviceAuthority(auth, path)
+		return projectedService(auth, path, h)
 	}
 	addr := parseTrustIPToken(authCheck, false, false)
 	if !addr.valid {
-		return serviceAuthority(auth, path)
+		return projectedService(auth, path, h)
 	}
 	if addr.scope == ipScopePublic || addr.scope == ipScopeUnknown {
 		if addr.valid && addr.obfuscated && !addr.literalLoopback &&
@@ -239,7 +196,10 @@ func internalEndpoint(b []byte, use destinationUse) bool {
 			return true
 		}
 	}
-	hostOnly, _, _ := takeOperand(auth, ':')
+	hostOnly := auth
+	if h.Colon >= 0 {
+		hostOnly = auth[:h.Colon]
+	}
 	if eqFoldASCII(hostOnly, "localhost.localdomain") || eqFoldASCII(hostOnly, "localhost.localdomain.") {
 		return true
 	}
@@ -248,7 +208,7 @@ func internalEndpoint(b []byte, use destinationUse) bool {
 	if managementPath(path) || use == fetchDestination && (addr.addr.IsValid() || addr.literalLoopback) && len(path) > 0 && path[0] == '/' {
 		return true
 	}
-	if i := findLastByte(auth, ':'); i >= 0 && findByte(auth[i+1:], ']') < 0 {
+	if i := h.LastColon; i >= 0 && h.LastClose < i {
 		port := auth[i+1:]
 		if string(port) != "80" && string(port) != "443" && len(path) > 0 && path[0] == '/' {
 			return infrastructurePort(port)
@@ -324,13 +284,14 @@ func concealedEndpoint(raw []byte) scalarProof {
 	}
 	if n > 0 {
 		out := dst[:n]
-		if internalEndpoint(out, fetchDestination) {
+		f := destinationSyntax.Read(out)
+		if projectedEndpoint(out, fetchDestination, &f) {
 			return scalarProof{ClassSSRF, "obscured_endpoint"}
 		}
 		if n > 11 && sliceHasPrefixASCII(out, "javascript:") && !sliceHasPrefixASCII(raw, "javascript:") && browserActionCall(out[11:]) {
 			return scalarProof{ClassXSS, "script_destination"}
 		}
-		if r, ok := readNavigationView(out, navigationDestination, true); ok {
+		if r, ok := projectNavigation(out, &f, navigationDestination, true); ok {
 			headLen := n - len(r.tail)
 			if headLen > 0 && !equalRawPrefix(raw, out[:headLen]) {
 				return scalarProof{ClassOpenRedirect, "scheme_boundary"}
@@ -467,12 +428,8 @@ func hasEncodedLeadingSlashes(b []byte) bool {
 			b = b[1:]
 		}
 	}
-	for _, p := range [...]string{"%2f%2f", "%5c%5c", "/%5c", "%5c/", "%2f%5c", "%5c%2f", "%2f\\", "\\%2f", "%252f%252f", "%255c%255c"} {
-		if sliceHasPrefixASCII(b, p) {
-			return true
-		}
-	}
-	return false
+	bits, _ := encodedLeadingSlashPrefix.LongestPrefix(b)
+	return bits != 0
 }
 
 func hasSelectiveEncodedSlashAt(raw []byte) bool {
@@ -487,22 +444,240 @@ func hasSelectiveEncodedSlashAt(raw []byte) bool {
 	return false
 }
 
-func obscuredPercentNavigation(raw []byte, urlCarrier bool, use destinationUse, origin []byte) scalarProof {
-	return percentNavigationView(raw, urlCarrier, use, origin, nil, nil)
+func percentNavigationPreDecode(work []byte, urlCarrier bool) scalarProof {
+	if len(work) < 6 {
+		return scalarProof{}
+	}
+	if (sliceHasPrefixASCII(work, "%ff%fe") || sliceHasPrefixASCII(work, "%fe%ff")) && len(work) >= 36 && (len(work)-6)%6 == 0 {
+		le := sliceHasPrefixASCII(work, "%ff%fe")
+		var u16 [256]byte
+		un := 0
+		ok16 := true
+		for i := 6; i+5 < len(work) && un < len(u16); i += 6 {
+			if work[i] != '%' || work[i+3] != '%' || !isHexChar(work[i+1]) || !isHexChar(work[i+2]) || !isHexChar(work[i+4]) || !isHexChar(work[i+5]) {
+				ok16 = false
+				break
+			}
+			b0 := (decodeHexNibble(work[i+1]) << 4) | decodeHexNibble(work[i+2])
+			b1 := (decodeHexNibble(work[i+4]) << 4) | decodeHexNibble(work[i+5])
+			ch, hi := b0, b1
+			if !le {
+				ch, hi = b1, b0
+			}
+			if hi != 0 || ch <= 0x20 || ch >= 0x7f {
+				ok16 = false
+				break
+			}
+			u16[un] = ch
+			un++
+		}
+		if ok16 && un >= 8 {
+			if p := destinationProof(u16[:un], fetchDestination, nil); p.family != "" {
+				return p
+			}
+		}
+	}
+	if p := unicodePercentNavigation(work); p.family != "" {
+		return p
+	}
+	if len(work) <= 256 && (sliceHasPrefixASCII(work, "%c0%af%c0%af") || findByte(work, ':') > 0) {
+		var ov [256]byte
+		n, saw := 0, false
+		for i := 0; i < len(work) && n < len(ov); i++ {
+			if i+5 < len(work) && sliceHasPrefixASCII(work[i:], "%c0%af") {
+				ov[n] = '/'
+				n++
+				i += 5
+				saw = true
+				continue
+			}
+			ov[n] = work[i]
+			n++
+		}
+		if saw {
+			if _, ok := readNavigation(ov[:n], navigationDestination); ok {
+				return scalarProof{ClassOpenRedirect, "scheme_boundary"}
+			}
+		}
+	}
+	if sliceHasPrefixASCII(work, "http:%2f%2f") || sliceHasPrefixASCII(work, "https:%2f%2f") ||
+		sliceHasPrefixASCII(work, "%68%74%74%70") || sliceHasPrefixASCII(work, "%48%54%54%50") ||
+		(!urlCarrier && sliceHasPrefixASCII(work, "http%3a%2f%2f") && findByte(work, '&') < 0) {
+		var pbuf [maxNumericView]byte
+		if len(work) <= len(pbuf) {
+			if dec, ok := singlePercentDecodeUTF8(work, false, pbuf[:0]); ok {
+				if _, ok := readNavigation(dec, navigationDestination); ok {
+					return scalarProof{ClassOpenRedirect, "scheme_boundary"}
+				}
+			}
+		}
+	}
+	return scalarProof{}
 }
-func percentNavigationView(raw []byte, urlCarrier bool, use destinationUse, origin []byte, views *fieldProjections, st *ragel.StreamStats) scalarProof {
+
+func mayConcealEndpointBytes(b []byte) bool {
+	if len(b) < 8 {
+		return false
+	}
+	if b[0] == '\\' {
+		return true
+	}
+	if len(b) > maxNumericView {
+		return false
+	}
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c == '\r' || (c >= 0xc0 && scalarFoldAllowedLeadMask3&(uint64(1)<<(c-192)) != 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// evalPercentNavPair evaluates both (urlCarrier=true, false) for incidentalDestination
+// and (if both empty) navigationDestination while reusing already-decoded pctDec,
+// parsed rfPct, and already-evaluated pPctInc (incidentalDestination on pctDec).
+func evalPercentNavPair(raw, pctDec []byte, rfPct *referenceField, pPctInc scalarProof) (pT, pF scalarProof, nav bool) {
+	if len(raw) < 8 || len(raw) > 3*maxNumericView {
+		return scalarProof{}, scalarProof{}, false
+	}
+	if len(pctDec) >= 6 && findByte(pctDec, '%') < 0 {
+		// Single-layer %XX: pctDec == dec1 for urlCarrier=false and work for urlCarrier=true!
+		if len(pctDec) != len(raw) {
+			pT = pPctInc
+		}
+		pF = percentNavigationPreDecode(raw, false)
+		if pF.family == "" {
+			if hasEncodedLeadingSlashes(raw) {
+				if _, valid := readNavigation(pctDec, navigationDestination); valid {
+					pF = scalarProof{ClassOpenRedirect, "scheme_boundary"}
+				}
+			}
+			if pF.family == "" && hasSelectiveEncodedSlashAt(raw) {
+				if r, valid := readNavigation(pctDec, navigationDestination); valid && operandStarts(r.tail, "/@") {
+					host, _, _ := takeOperand(r.tail[2:], '/')
+					if navigationHost(host) {
+						pF = scalarProof{ClassOpenRedirect, "authority_boundary"}
+					}
+				}
+			}
+			if pF.family == "" {
+				if pPctInc.family == ClassOpenRedirect {
+					pF = pPctInc
+				} else if mayConcealEndpointBytes(pctDec) {
+					if p := concealedEndpoint(pctDec); p.family != "" {
+						pF = p
+					}
+				}
+			}
+		}
+		if pT.family != "" || pF.family != "" {
+			return pT, pF, false
+		}
+		pNav := rfPct.proof(pctDec, navigationDestination, nil)
+		if len(pctDec) != len(raw) {
+			pT = pNav
+		}
+		if pNav.family == ClassOpenRedirect {
+			pF = pNav
+		}
+		return pT, pF, true
+	}
+	// Multi-layer %XX (pctDec contains '%' or decode failed): decode dec2 once and share
+	// referenceField across incidental and navigation queries for both urlCarrier modes.
+	var dec2Buf [3 * maxNumericView]byte
+	var dec2 []byte
+	var okDec2 bool
+	var rfDec2 referenceField
+	var preT, preF scalarProof
+	if len(pctDec) >= 6 {
+		preT = percentNavigationPreDecode(pctDec, true)
+		if findByte(pctDec, '%') >= 0 {
+			dec2, okDec2 = singlePercentDecodeUTF8(pctDec, false, dec2Buf[:0])
+		}
+	}
+	preF = percentNavigationPreDecode(raw, false)
+
+	evalTier := func(work, dec []byte, rfDec *referenceField, pre scalarProof, urlCarrier bool, use destinationUse) scalarProof {
+		if len(work) < 6 {
+			return scalarProof{}
+		}
+		if urlCarrier && len(work) != len(raw) {
+			if use == incidentalDestination {
+				if pPctInc.family != "" {
+					return pPctInc
+				}
+			} else if p := rfPct.proof(work, use, nil); p.family != "" {
+				return p
+			}
+		}
+		if pre.family != "" {
+			return pre
+		}
+		if len(dec) == 0 {
+			return scalarProof{}
+		}
+		if hasEncodedLeadingSlashes(work) {
+			target := dec
+			var buf3 [maxNumericView]byte
+			if findByte(dec, '%') >= 0 && len(dec) <= len(buf3) {
+				if d3, ok3 := singlePercentDecodeUTF8(dec, false, buf3[:0]); ok3 {
+					target = d3
+				}
+			}
+			if _, valid := readNavigation(target, navigationDestination); valid {
+				return scalarProof{ClassOpenRedirect, "scheme_boundary"}
+			}
+		}
+		if hasSelectiveEncodedSlashAt(work) {
+			if r, valid := readNavigation(dec, navigationDestination); valid && operandStarts(r.tail, "/@") {
+				host, _, _ := takeOperand(r.tail[2:], '/')
+				if navigationHost(host) {
+					return scalarProof{ClassOpenRedirect, "authority_boundary"}
+				}
+			}
+		}
+		if p := rfDec.proof(dec, use, nil); p.family == ClassOpenRedirect {
+			return p
+		}
+		if mayConcealEndpointBytes(dec) {
+			if p := concealedEndpoint(dec); p.family != "" {
+				return p
+			}
+		}
+		return scalarProof{}
+	}
+
+	var dec2Slice []byte
+	if okDec2 {
+		dec2Slice = dec2
+	}
+	if len(pctDec) >= 6 {
+		pT = evalTier(pctDec, dec2Slice, &rfDec2, preT, true, incidentalDestination)
+	}
+	pF = evalTier(raw, pctDec, rfPct, preF, false, incidentalDestination)
+	if pT.family != "" || pF.family != "" {
+		return pT, pF, false
+	}
+	if len(pctDec) >= 6 {
+		pT = evalTier(pctDec, dec2Slice, &rfDec2, preT, true, navigationDestination)
+	}
+	pF = evalTier(raw, pctDec, rfPct, preF, false, navigationDestination)
+	return pT, pF, true
+}
+
+func percentNavigationScalar(raw []byte, urlCarrier bool, use destinationUse) scalarProof {
 	if len(raw) < 8 || len(raw) > 3*maxNumericView || findByte(raw, '%') < 0 {
 		return scalarProof{}
 	}
 	work := raw
 	var buf1 [3 * maxNumericView]byte
 	if urlCarrier {
-		dec, ok := views.text(raw, st, nil, false, buf1[:0])
+		dec, ok := singlePercentDecodeUTF8(raw, false, buf1[:0])
 		if !ok {
 			return scalarProof{}
 		}
 		work = dec
-		views = nil // subsequent operations consume a new layer
 	}
 	if len(work) < 6 {
 		return scalarProof{}
@@ -531,13 +706,13 @@ func percentNavigationView(raw []byte, urlCarrier bool, use destinationUse, orig
 			un++
 		}
 		if ok16 && un >= 8 {
-			if p := destinationProof(u16[:un], fetchDestination, origin); p.family != "" {
+			if p := destinationProof(u16[:un], fetchDestination, nil); p.family != "" {
 				return p
 			}
 		}
 	}
 	if urlCarrier && len(work) != len(raw) {
-		if p := destinationProof(work, use, origin); p.family != "" {
+		if p := destinationProof(work, use, nil); p.family != "" {
 			return p
 		}
 	}
@@ -568,9 +743,11 @@ func percentNavigationView(raw []byte, urlCarrier bool, use destinationUse, orig
 		sliceHasPrefixASCII(work, "%68%74%74%70") || sliceHasPrefixASCII(work, "%48%54%54%50") ||
 		(!urlCarrier && sliceHasPrefixASCII(work, "http%3a%2f%2f") && findByte(work, '&') < 0) {
 		var pbuf [maxNumericView]byte
-		if dec, ok := views.text(work, st, nil, false, pbuf[:0]); ok {
-			if _, ok := readNavigation(dec, navigationDestination); ok {
-				return scalarProof{ClassOpenRedirect, "scheme_boundary"}
+		if len(work) <= len(pbuf) {
+			if dec, ok := singlePercentDecodeUTF8(work, false, pbuf[:0]); ok {
+				if _, ok := readNavigation(dec, navigationDestination); ok {
+					return scalarProof{ClassOpenRedirect, "scheme_boundary"}
+				}
 			}
 		}
 	}
@@ -578,14 +755,14 @@ func percentNavigationView(raw []byte, urlCarrier bool, use destinationUse, orig
 		return scalarProof{}
 	}
 	var buf2 [3 * maxNumericView]byte
-	dec1, ok := views.text(work, st, nil, false, buf2[:0])
+	dec1, ok := singlePercentDecodeUTF8(work, false, buf2[:0])
 	if !ok {
 		return scalarProof{}
 	}
 	if hasEncodedLeadingSlashes(work) {
 		target := dec1
 		var buf3 [maxNumericView]byte
-		if findByte(dec1, '%') >= 0 {
+		if findByte(dec1, '%') >= 0 && len(dec1) <= len(buf3) {
 			if d2, ok2 := singlePercentDecodeUTF8(dec1, false, buf3[:0]); ok2 {
 				target = d2
 			}
@@ -602,7 +779,7 @@ func percentNavigationView(raw []byte, urlCarrier bool, use destinationUse, orig
 			}
 		}
 	}
-	if p := destinationProof(dec1, use, origin); p.family == ClassOpenRedirect {
+	if p := destinationProof(dec1, use, nil); p.family == ClassOpenRedirect {
 		return p
 	}
 	if p := concealedEndpoint(dec1); p.family != "" {

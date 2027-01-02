@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // HTTPContextFlags explains evidence beyond the trained request model.
@@ -75,11 +76,29 @@ func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 	return alert, !alert && (c.flags != 0 || incomplete)
 }
 
+type pendingNavCandidate struct {
+	index     int
+	loc       ParamLocation
+	tr        ragel.TrackKind
+	navReg    int32
+	destInfo  int32
+	name      string
+	depth     int
+	isCarrier bool
+}
+
 type httpContextState struct {
-	settings             settingPair
-	islandAlert          HTTPAttribution
-	relationAlert        HTTPAttribution
-	relationDecision     islandDecision
+	settings         settingPair
+	islandAlert      HTTPAttribution
+	relationAlert    HTTPAttribution
+	relationDecision islandDecision
+	pendingUpload    struct {
+		index int
+		loc   ParamLocation
+		d     islandDecision
+	}
+	pendingNav           [8]pendingNavCandidate
+	pendingNavCount      int
 	islandOverflow       bool
 	evidence             HTTPBehaviorEvidence
 	fieldHint            HTTPBehaviorEvidence
@@ -110,7 +129,39 @@ type httpContextState struct {
 	securityReport       policyEvidence
 }
 
-func (c *httpContextState) reset() { *c = httpContextState{} }
+func (c *httpContextState) reset() {
+	if c.telemetry.active || c.telemetry.n != 0 || c.securityReport.active {
+		*c = httpContextState{}
+		return
+	}
+	// Preserve the already-zero 256B telemetry.entries array on the common path.
+	c.settings = settingPair{}
+	c.islandAlert = HTTPAttribution{}
+	c.relationAlert = HTTPAttribution{}
+	c.relationDecision = islandDecision{}
+	c.pendingUpload.d = islandDecision{}
+	c.pendingNavCount = 0
+	c.islandOverflow = false
+	c.evidence = HTTPBehaviorEvidence{}
+	c.fieldHint = HTTPBehaviorEvidence{}
+	c.directive = HTTPBehaviorEvidence{}
+	c.navigation = HTTPBehaviorEvidence{}
+	c.evidenceTier = 0
+	c.mentionIndex = 0
+	c.jsonBody = false
+	c.readPath = ""
+	c.readHit = false
+	c.retrieve = false
+	c.fields, c.cues, c.candidateCues = 0, 0, 0
+	c.signalIndex, c.signalLoc = 0, ""
+	c.conflict, c.page, c.xml = false, false, false
+	c.unresolvedConflict, c.structuralConflict = false, false
+	c.labelPath = false
+	c.active, c.form, c.screen = false, false, false
+	c.decodeBytes, c.contentDecoded = 0, false
+	c.flags = 0
+	c.profile, c.route, c.builder = nil, nil, nil
+}
 
 func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 	if c.screen {
@@ -118,7 +169,8 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 			c.readPath = fd.RawPath
 		}
 		if n := b.regions.pathLeaf; n > 0 && (fd.Method == "GET" || fd.Method == "HEAD") && fd.RawPath[0] == '/' {
-			if httpPrivateTarget(fd.RawPath, n) {
+			path := &b.wireIntegrity.path.facts
+			if path.Last&(1<<vecplan.PathPrivateTarget) != 0 || path.Last&(1<<vecplan.PathBackslashKey) != 0 && vecplan.BackslashKeyTarget(n, path.Bytes, path.LastTagEnd) {
 				c.flags |= HTTPExposureProbe
 			} else {
 				c.retrieve = true
@@ -195,8 +247,8 @@ func foldedLetters(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool
 		httpValueIntersects(st.NormByteMask, foldedLetterSyntax) {
 		return false
 	}
-	role, _ := httpFieldRole(f.name, f.loc, m.shape, m.fit)
-	return role == HTTPRoleText && !isNavigationTarget(f.name)
+	role, _ := assignFieldRole(m.keyFacts.role, f.loc, m.shape, m.fit)
+	return role == HTTPRoleText && m.keyFacts.uses&useNavigation == 0
 }
 
 func (c *httpContextState) recordFieldSignal(index int, loc ParamLocation) {
@@ -211,6 +263,44 @@ func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x,
 	c.fieldAt(-1, f, meta, v, rank, st)
 }
 
+// observeDerivedEncoding mirrors fieldAt's encoding-evasion checks for fields
+// already percent/form-decoded by GrammarStream's PercentView/FormView before
+// FlowActionPlan ran on the effective (derived) view.
+func (c *httpContextState) observeDerivedEncoding(index int, f httpParamRef, meta *httpFieldMeta, rawBytes, derivedBytes int, derivedMask [4]uint64, st *ragel.StreamStats) {
+	if meta.truncated || (f.loc != LocQuery && f.loc != LocPath && !(f.loc == LocBody && meta.container == httpForm)) {
+		return
+	}
+	if derivedMask[0]&1 != 0 || (st != nil && st.NullBytes > 0) {
+		if index >= 0 && f.loc != "" {
+			c.signalIndex, c.signalLoc = index, f.loc
+		}
+		c.flags |= HTTPEncodedNUL
+	}
+	if st == nil || rawBytes <= derivedBytes {
+		return
+	}
+	// Each %XX escape shrinks rawBytes by 2 bytes relative to derivedBytes.
+	urlEncBytes := ((rawBytes - derivedBytes) / 2) * 3
+	const overlongLeadMask3 = uint64(1<<0) | uint64(1<<1) | (uint64(0x7ff) << 53) // 0xc0, 0xc1, 0xf5..0xff
+	if c.screen && !st.ValidUTF8 && urlEncBytes >= 6 && st.HighBytes >= 2 &&
+		st.RawByteMask[3]&overlongLeadMask3 != 0 && st.Spaces == 0 && st.Alphas > 0 {
+		c.recordFieldSignal(index, f.loc)
+		c.flags |= HTTPRepeatedInvalidEncoding
+	}
+	malformed := !st.ValidUTF8 && st.HighBytes >= 4 && urlEncBytes >= 12
+	if malformed || st.EvasionUnicodeHits >= 2 {
+		separator := st.RawByteMask[0]&(1<<'/') != 0 || st.RawByteMask[1]&(1<<('\\'-64)) != 0
+		compact := st.Spaces == 0 && st.RawByteMask[0]&((1<<'.')|(1<<'%')) != 0
+		if separator || compact {
+			c.labelPath = c.flags&HTTPEncodedPath == 0 && meta.encodedLabels
+			c.recordFieldSignal(index, f.loc)
+			c.flags |= HTTPEncodedPath
+		} else {
+			c.flags |= HTTPUnusualEncoding
+		}
+	}
+}
+
 func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMeta, v *PVec2x, rank float32, st *ragel.StreamStats) {
 	if c.builder != nil || c.route != nil {
 		if f.loc == LocQuery || f.loc == LocPath || f.loc == LocCookie ||
@@ -222,7 +312,7 @@ func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMet
 		return
 	}
 	if c.screen {
-		if f.loc == LocHeader && f.name == "referer" && (strings.HasPrefix(f.value, "https://") || strings.HasPrefix(f.value, "http://")) {
+		if f.loc == LocHeader && f.name == "referer" && meta.referencePage() {
 			c.page = true
 		}
 		if meta.risk >= minHTTPValueRisk {
@@ -244,7 +334,7 @@ func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMet
 	if c.telemetry.active {
 		c.telemetry.field(f, meta, v, rank)
 	}
-	if st == nil || !st.HasDecoded || meta.truncated || (f.loc != LocQuery && f.loc != LocPath && !(f.loc == LocBody && c.form && meta.container == httpForm)) {
+	if st == nil || !st.HasDecoded || meta.truncated || (f.loc != LocQuery && f.loc != LocPath && !(f.loc == LocBody && meta.container == httpForm)) {
 		return
 	}
 	mask := st.NormByteMask
@@ -271,7 +361,7 @@ func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMet
 	// is not itself a path separator. Keep all other decoder and model evidence.
 	const allowedBidiCtrls = uint64((1 << '\n') | (1 << '\r') | (1 << '\t'))
 	if c.screen && st.BidiMarkHits >= 2 && st.BidiMarkHits == st.EvasionUnicodeHits &&
-		f.loc != LocPath && !isNavigationTarget(f.name) && meta.risk == 0 && !meta.broken && !meta.conflict &&
+		f.loc != LocPath && meta.keyFacts.uses&useNavigation == 0 && meta.risk == 0 && !meta.broken && !meta.conflict &&
 		st.ValidUTF8 && st.NormValidUTF8 && st.NormSpaces >= 2 && st.NormHighBytes >= 6 &&
 		((st.NormSlashes <= 1 && mask[0]&0xffffffff == 0 && !httpValueIntersects(mask, bidiSyntax)) ||
 			(st.NormTrim.FirstByte == '{' && st.NormTrim.LastByte == '}' && mask[0]&(1<<':') != 0 && mask[0]&0xffffffff == 0) ||
@@ -279,7 +369,7 @@ func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMet
 		st.NullBytes == 0 && st.Ctrls == 0 && mask[1]>>63 == 0 {
 		return
 	}
-	if c.screen && f.loc != LocPath && !isNavigationTarget(f.name) && meta.risk == 0 && !meta.broken && !meta.conflict &&
+	if c.screen && f.loc != LocPath && meta.keyFacts.uses&useNavigation == 0 && meta.risk == 0 && !meta.broken && !meta.conflict &&
 		st.ValidUTF8 && st.NormValidUTF8 && st.NormTrim.FirstByte == '^' && st.RawBracketImb == 0 &&
 		mask[1]&((1<<('['-64))|(1<<(']'-64))) == ((1<<('['-64))|(1<<(']'-64))) &&
 		st.NullBytes == 0 && st.Ctrls == 0 && mask[0]&0xffffffff == 0 && mask[1]>>63 == 0 {
@@ -445,7 +535,7 @@ func (p *proxyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, rank 
 			bit = reportProxy | reportNoProxy
 		}
 	case "url":
-		if len(f.value) > 8 && strings.HasPrefix(f.value, "https://") {
+		if len(f.value) > 8 && webPrefix(unsafeStrBytes(f.value)) == webTLS {
 			bit = reportURL
 		}
 	case "request_age_ms":

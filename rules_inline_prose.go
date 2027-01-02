@@ -42,15 +42,20 @@ func (m *docContextModule) inlineReferences(b *ragel.Builder) {
 }
 
 func scanInlineReference(c *ragel.ActionCtx, doc ragel.SubMachineID, start int, link bool) {
-	buf := c.TrackBytes()
+	base := c.MatchEnd()
+	rem := inlineLimit - base
+	if rem <= 0 {
+		return
+	}
+	la := c.Lookahead(min(385, rem))
 	host := link
 	part := 0
 	dotted, hyphen := false, false
-	for i := c.MatchEnd(); i < len(buf); i++ {
-		if i >= inlineLimit || i-start > 192 {
+	for k, ch := range la {
+		i := base + k
+		if i-start > 192 {
 			return
 		}
-		ch := buf[i]
 		letter, digit := isASCIIAlphaByte(ch), jsonDigit(ch)
 		if host {
 			switch {
@@ -77,7 +82,7 @@ func scanInlineReference(c *ragel.ActionCtx, doc ragel.SubMachineID, start int, 
 			part++
 		case part > 0 && (ch == '-' || ch == '.' || ch == '/'):
 			part = 0
-		case link && ch == ')' && (part > 0 || i > start+1 && buf[i-1] == '/'),
+		case link && ch == ')' && (part > 0 || i > start+1 && k > 0 && la[k-1] == '/'),
 			!link && ch == 96 && part > 0:
 			// Only a link can end in a directory separator. The preceding
 			// state has already rejected empty and relative components.

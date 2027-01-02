@@ -75,6 +75,15 @@ func (v *EdgeValidation) Validate(o EdgeObservation, f EdgeFeedback) (changed bo
 // cannot authorize a release.
 type EdgeApproval struct{ model *edgeModel }
 
+// Version identifies the candidate approved for staging. Zero means
+// there is no model, including for an uninitialized approval.
+func (a *EdgeApproval) Version() uint64 {
+	if a == nil || a.model == nil {
+		return 0
+	}
+	return a.model.version
+}
+
 // Approve requires two distinct, disjoint benign improvements per rule,
 // at least one attack control and zero regressions. These are minimum
 // integrity checks. The host decides if the set is representative.

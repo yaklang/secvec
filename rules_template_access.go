@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 // Only consider a capability within a closed interpolation. Reuse the
 // token index for strings, selectors and matched parentheses. Quoted
 // names by themselves cannot establish a member read or invocation.
@@ -94,7 +96,7 @@ func templateSpecialSyntax(expr []byte, doubleBrace bool) bool {
 		if (expr[0] == '"' || expr[0] == '\'') && findByte(expr, '.') < 0 {
 			return true
 		}
-		if expr[0] == '#' && len(expr) >= 2 && isASCIIAlphaByte(expr[1]) && nativeName(expr[1:]) {
+		if expr[0] == '#' && len(expr) >= 2 && isASCIIAlphaByte(expr[1]) && fieldplan.TokenUnit(expr[1:]).HasAny(fieldplan.UnitNativeName) {
 			return true
 		}
 	}
@@ -264,7 +266,7 @@ func (p *browserCode) runtimeReceiver(end int) bool {
 	if p.kind(end-4) != ')' {
 		return false
 	}
-	open := int(p.t[end-4].match)
+	open := int(p.t[end-4].Mate)
 	return p.word(open-1, "forName") && open+2 == end-4 && p.kind(open+1) == jsString && eqFoldASCII(p.text(open+1), "java.lang.Runtime") ||
 		p.word(open-1, "T") && open+6 == end-4 && p.property(open+1, "java", "lang") && p.kind(open+4) == '.' && p.word(open+5, "Runtime")
 }
@@ -290,7 +292,7 @@ func (p *browserCode) templateLauncher(i int) bool {
 
 func (p *browserCode) templateCall() bool {
 	n := p.n
-	if n == 1 && p.kind(0) == jsString && p.b[p.t[0].from] == 0x60 {
+	if n == 1 && p.kind(0) == jsString && p.b[p.t[0].Start] == 0x60 {
 		return explicitShellBody(p.text(0))
 	}
 	for i := 0; i < n; i++ {
@@ -304,7 +306,7 @@ func (p *browserCode) templateCall() bool {
 		if p.kind(i+1) != '(' {
 			continue
 		}
-		end := int(p.t[i+1].match)
+		end := int(p.t[i+1].Mate)
 		if p.word(i, "execute") && end == i+2 && p.kind(i-1) == '.' {
 			arg := i - 2
 			if p.kind(arg) == ']' && p.kind(arg-2) == '[' {

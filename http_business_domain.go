@@ -8,7 +8,36 @@ import (
 	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
 )
+
+const (
+	bdJWTPrefix = iota
+	bdDotDot
+	bdDashDash
+	bdSlashStar
+	bdCodeFence
+	bdH1Prefix
+	bdSubHeading
+)
+
+var businessDomainPatternPlan = func() *ragel.BytePatternPlan {
+	p, err := ragel.CompileBytePatternPlan(ragel.BytePatternSpec{
+		Patterns: []ragel.BytePattern{
+			{ID: bdJWTPrefix, Text: "eyJ"},
+			{ID: bdDotDot, Text: ".."},
+			{ID: bdDashDash, Text: "--"},
+			{ID: bdSlashStar, Text: "/*"},
+			{ID: bdCodeFence, Text: "```"},
+			{ID: bdH1Prefix, Text: "# "},
+			{ID: bdSubHeading, Text: "\n## "},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
 // HTTPParamDomain represents the 12-class semantic business data domain lattice
 // learned per (route, location, parameter) in HTTPProfile.
@@ -136,7 +165,7 @@ func canonicalRouteSkeleton(endpoint string) string {
 		if isDynamicRouteSkeletonSeg(seg) {
 			b.WriteString("{*}")
 		} else {
-			b.WriteString(strings.ToLower(seg))
+			b.WriteString(ragel.FoldASCIIString(seg, false))
 		}
 	}
 	return b.String()
@@ -319,16 +348,25 @@ func isHashOrTokenBytes(b []byte) bool {
 		}
 	}
 	// JWT (3 dot-separated base64url segments starting with eyJ)
-	if n >= 24 && bytes.HasPrefix(b, []byte("eyJ")) && bytes.Count(b, []byte(".")) == 2 {
+	if n >= 24 && businessDomainPatternPlan.MatchPrefix(b)&(1<<bdJWTPrefix) != 0 {
+		dots := 0
 		ok := true
 		for i := 0; i < n; i++ {
 			c := b[i]
-			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+			if c == '.' {
+				dots++
+				if dots > 2 {
+					ok = false
+					break
+				}
+				continue
+			}
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
 				ok = false
 				break
 			}
 		}
-		if ok {
+		if ok && dots == 2 {
 			return true
 		}
 	}
@@ -377,7 +415,7 @@ func isCleanURLOrPathBytes(b []byte) bool {
 	if !(b[0] == '/' || httpHasPrefixFold(b, "https://") || httpHasPrefixFold(b, "http://")) {
 		return false
 	}
-	if bytes.Contains(b, []byte("..")) {
+	if businessDomainPatternPlan.Scan(b)&(1<<bdDotDot) != 0 {
 		return false
 	}
 	for i := 0; i < len(b); i++ {
@@ -400,7 +438,8 @@ func looksLikeSQLOrGraphQLBusinessDSL(b []byte) bool {
 }
 
 func looksLikeRichMarkupContent(b []byte) bool {
-	if bytes.Contains(b, []byte("```")) || bytes.HasPrefix(b, []byte("# ")) || bytes.Contains(b, []byte("\n## ")) {
+	if businessDomainPatternPlan.Scan(b)&((1<<bdCodeFence)|(1<<bdSubHeading)) != 0 ||
+		businessDomainPatternPlan.MatchPrefix(b)&(1<<bdH1Prefix) != 0 {
 		return true
 	}
 	for _, tag := range [...]string{"<p>", "</p>", "<div>", "</div>", "<ul>", "<li>", "<h1>", "<h2>", "<strong>", "<em>", "<br", "<blockquote"} {
@@ -420,6 +459,11 @@ func isCleanEnumToken(b []byte) bool {
 	}
 	return true
 }
+
+var (
+	scalarEscapedOperatorsTerms = compileTerms("%27", "%22", "%3c", "%3e", "%00", "%2e%2e", "$ne", "$gt", "$where", "$regex")
+	scalarBooleanOperatorsTerms = compileTerms(" or ", " and ", "union ", "select ")
+)
 
 // isStrictScalarDomainAttackViolation checks whether a parameter whose learned business
 // history is 100% strict scalar (IntID, Float, UUID, HashToken, Timestamp, EnumIdent)
@@ -442,8 +486,8 @@ func isStrictScalarDomainAttackViolation(expectedDomains, observedDomain HTTPPar
 			return true
 		}
 	}
-	if bytes.Contains(rawVal, []byte("..")) || bytes.Contains(rawVal, []byte("--")) || bytes.Contains(rawVal, []byte("/*")) ||
-		containsAnyFold(rawVal, "%27", "%22", "%3c", "%3e", "%00", "%2e%2e", "$ne", "$gt", "$where", "$regex") {
+	if businessDomainPatternPlan.Scan(rawVal)&((1<<bdDotDot)|(1<<bdDashDash)|(1<<bdSlashStar)) != 0 ||
+		scalarEscapedOperatorsTerms.ContainsAny(rawVal) {
 		return true
 	}
 	// Boolean / SQL / fuzz probe words injected into a strictly numeric or UUID field!
@@ -452,16 +496,39 @@ func isStrictScalarDomainAttackViolation(expectedDomains, observedDomain HTTPPar
 		switch {
 		case httpEqualFold(trim, "true"), httpEqualFold(trim, "false"), httpEqualFold(trim, "like"),
 			httpEqualFold(trim, "null"), httpEqualFold(trim, "sleep"), httpEqualFold(trim, "admin"),
-			containsAnyFold(trim, " or ", " and ", "union ", "select "):
+			scalarBooleanOperatorsTerms.ContainsAny(trim):
 			return true
 		}
 	}
 	return false
 }
 
+const (
+	vetoDomainSensitive = iota
+	vetoDomainMarkup
+	vetoDomainDSL
+)
+
+var businessVetoTerms = compileTermGroups([][]string{
+	vetoDomainSensitive: {
+		"${jndi:", "<!entity", "\"@type\"", "\"$type\"", "xp_cmdshell", "into outfile",
+		"into dumpfile", "pg_read_file", "load_file(",
+	},
+	vetoDomainMarkup: {
+		"<script", "javascript:", "onerror=", "onload=", "onmouseover=", "onfocus=", "<svg",
+		"<iframe",
+	},
+	vetoDomainDSL: {
+		"<script", "javascript:", "onerror=", "onload=", "union select", "union all select",
+		"pg_sleep(", "waitfor delay", "benchmark(", "extractvalue(", "updatexml(",
+		"information_schema", "pg_catalog", "sqlite_master", "; drop ", "; delete ", "; insert ",
+		"; update ", "; exec ", "' or '1'='1", "\" or \"1\"=\"1", " or 1=1",
+	},
+})
+
 // isCoherentBusinessDomainField checks whether an elevated field on a RichMarkup or CodeQueryDSL
 // route stays strictly within its learned business dialect with zero cross-domain exploit primitives.
-func isCoherentBusinessDomainField(expectedDomains HTTPParamDomain, raw []byte, v *PVec2x, slot *httpValueSlot) bool {
+func isCoherentBusinessDomainField(expectedDomains HTTPParamDomain, v *PVec2x, slot *httpValueSlot) bool {
 	// Never suppress deserialization, JNDI, SSRF internal/metadata, XXE, command execution, path traversal, or WebShells!
 	if v[DimPrimDeserMagic] >= 0.35 || v[DimPrimXXEEntity] >= 0.35 ||
 		v[DimPrimCmdShellMeta] >= 0.45 || v[DimPrimCmdBinOS] >= 0.45 ||
@@ -472,13 +539,17 @@ func isCoherentBusinessDomainField(expectedDomains HTTPParamDomain, raw []byte, 
 	if slot != nil && (slot.tracks.command || slot.tracks.subshell || slot.tracks.binary || slot.tracks.expression) {
 		return false
 	}
-	if containsAnyFold(raw, "${jndi:", "<!entity", "\"@type\"", "\"$type\"", "xp_cmdshell", "into outfile", "into dumpfile", "pg_read_file", "load_file(") {
+	var veto uint8
+	if slot != nil {
+		veto = slot.businessVeto
+	}
+	if veto&(1<<vetoDomainSensitive) != 0 {
 		return false
 	}
 
 	if expectedDomains&HTTPDomainRichMarkup != 0 {
 		// Permitted: benign HTML/Markdown formatting; Vetoed: active script/event-handler XSS or SQLi!
-		if containsAnyFold(raw, "<script", "javascript:", "onerror=", "onload=", "onmouseover=", "onfocus=", "<svg", "<iframe") {
+		if veto&(1<<vetoDomainMarkup) != 0 {
 			return false
 		}
 		if v[DimPrimSQLDML] >= 0.65 && v[DimPrimTautology] >= 0.45 {
@@ -490,11 +561,7 @@ func isCoherentBusinessDomainField(expectedDomains HTTPParamDomain, raw []byte, 
 	if expectedDomains&HTTPDomainCodeQueryDSL != 0 {
 		// Permitted: legitimate analytical SQL / GraphQL / code snippets;
 		// Vetoed: XSS script injection, UNION/tautology/time-blind SQLi breakouts, or stacked DDL/DML!
-		if containsAnyFold(raw,
-			"<script", "javascript:", "onerror=", "onload=",
-			"union select", "union all select", "pg_sleep(", "waitfor delay", "benchmark(",
-			"extractvalue(", "updatexml(", "information_schema", "pg_catalog", "sqlite_master",
-			"; drop ", "; delete ", "; insert ", "; update ", "; exec ", "' or '1'='1", "\" or \"1\"=\"1", " or 1=1") {
+		if veto&(1<<vetoDomainDSL) != 0 {
 			return false
 		}
 		if v[DimPrimTautology] >= 0.60 || v[Dim2xSubSQLiUnionStack] >= 0.65 || v[Dim2xSubSQLiTimeError] >= 0.70 {
@@ -511,7 +578,7 @@ func (w *HTTPRegionWorkspace) isLearnedDomainCoherent(c *httpContextState, reg *
 		c.route.samples < c.profile.minSamples || reg == nil || slot == nil || reg.Identifier {
 		return false
 	}
-	if uint(reg.Index) >= uint(len(w.frame.batch.rawSlices)) || uint(reg.Index) >= uint(len(w.views.fields)) {
+	if uint(reg.Index) >= uint(len(w.views.fields)) {
 		return false
 	}
 	meta := &w.views.fields[reg.Index]
@@ -530,7 +597,7 @@ func (w *HTTPRegionWorkspace) isLearnedDomainCoherent(c *httpContextState, reg *
 	}
 	var pv PVec2x
 	copy(pv[:], slot.vector[:len(pv)])
-	return isCoherentBusinessDomainField(expected.domains, w.frame.batch.rawSlices[reg.Index], &pv, slot)
+	return isCoherentBusinessDomainField(expected.domains, &pv, slot)
 }
 
 // HTTPExchangeOutcome classifies the closed-loop request + response interaction outcome.
@@ -577,54 +644,29 @@ func (d *HTTPDetector) AnalyzeExchangeInto(rawReq, rawResp []byte, cfg HTTPMulti
 		VerifiedRead: reqRes.Coverage.Complete && w.frame.batch.stats.VerifiedBusinessRead(),
 	}
 	if len(rawResp) > 0 {
-		statusLine, remResp := nextHTTPLine(rawResp)
-		out.StatusCode = parseStatusCode(statusLine)
-		var respCT string
-		var respCE []byte
-		var respBody []byte
-		for len(remResp) > 0 {
-			var ln []byte
-			ln, remResp = nextHTTPLine(remResp)
-			if len(ln) == 0 {
-				respBody = remResp
-				break
-			}
-			k, v, ok := bytes.Cut(ln, []byte(":"))
-			if !ok {
-				continue
-			}
-			v = trimASCIISpaceBytes(v)
-			switch {
-			case httpEqualFold(trimASCIISpaceBytes(k), "content-type"):
-				respCT = strings.ToLower(string(v))
-			case httpEqualFold(trimASCIISpaceBytes(k), "content-encoding"):
-				respCE = v
-			}
+		var proto httpProtocolFacts
+		emitResp := func(res *FieldResult) {
+			v, ok := res.vectorPtr()
+			proto.observeResponse(res, v, ok)
 		}
-		if len(respBody) > 0 {
-			if len(respCE) > 0 || hasGzipHeader(respBody) || hasZlibHeader(respBody) {
-				if dec, ok := decompressHTTPBodyBounded(respBody, respCE, maxDeobfuscatedHTTPBodyBytes); ok {
-					respBody = dec
-				}
-			}
-			var hb [40]float32
-			var sk httpTokenSketch
-			w.frame.analyzeResponseBody2x(respBody, respCT, &hb, &sk)
-			if hb[Dim2xHTTPLeakStackSQL-88] >= 0.55 {
-				out.ResponseLeaks |= HTTPRespLeakStackOrSQL
-			}
-			if hb[Dim2xHTTPLeakSecret-88] >= 0.55 {
-				out.ResponseLeaks |= HTTPRespLeakSecretConfig
-			}
-			if hb[Dim2xHTTPLeakDirList-88] >= 0.55 {
-				out.ResponseLeaks |= HTTPRespLeakDirListing
-			}
-			if hb[Dim2xHTTPEchoCmd-88] >= 0.45 {
-				out.ResponseLeaks |= HTTPRespLeakCommandEcho
-			}
-			if hb[Dim2xHTTPRespAmpDump-88] >= 0.80 {
-				out.ResponseLeaks |= HTTPRespLeakBulkDump
-			}
+		if err := w.session.resetHTTPPtr(plans.FlowResponse, 0, emitResp); err == nil {
+			_, _ = w.session.Feed(rawResp, true)
+		}
+		out.StatusCode = proto.response.status
+		if proto.response.body.hits[0] > 0 {
+			out.ResponseLeaks |= HTTPRespLeakStackOrSQL
+		}
+		if proto.response.body.hits[1] > 0 {
+			out.ResponseLeaks |= HTTPRespLeakSecretConfig
+		}
+		if proto.response.body.hits[2] > 0 {
+			out.ResponseLeaks |= HTTPRespLeakDirListing
+		}
+		if proto.response.body.hits[3] > 0 {
+			out.ResponseLeaks |= HTTPRespLeakCommandEcho
+		}
+		if proto.response.body.dump {
+			out.ResponseLeaks |= HTTPRespLeakBulkDump
 		}
 	}
 

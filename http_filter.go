@@ -171,11 +171,19 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		if out.Resolution == HTTPResolvedTemplate {
 			w.confirmTemplateBinding(&out)
 		}
+		if c.pendingUpload.d.recover && uint(c.pendingUpload.index) < uint(len(w.frame.batch.slots)) &&
+			uint(c.pendingUpload.index) < uint(len(w.views.fields)) &&
+			w.uploadPair(c.pendingUpload.index, w.frame.batch.slots[c.pendingUpload.index], &w.views.fields[c.pendingUpload.index]) {
+			w.keepRelation(c.pendingUpload.index, c.pendingUpload.loc, c.pendingUpload.d)
+		}
 		c.finishIslands(&out, w.views.fields)
+		if c.relationAlert.Source != "" {
+			w.views.coldDirty = true
+		}
 		// Reports can contain full, independently supported field evidence
 		// even when the outer envelope is incomplete. Resource overflow
 		// always requires review and never admits this fallback.
-		if h := c.fieldHint; h.Kind != 0 && !c.islandOverflow && !out.Alert && out.Resolution == 0 && out.PolicyViolation == 0 {
+		if h := c.fieldHint; h.Kind != 0 && (!c.islandOverflow || h.Kind == HTTPBehaviorJSONParser) && !out.Alert && out.Resolution == 0 && out.PolicyViolation == 0 {
 			out.Alert, out.Review, out.Evidence = true, false, h
 			out.Attribution = HTTPAttribution{Source: HTTPAlertBehavior, Index: h.Index, Location: h.Location}
 			w.values.basis = HTTPBasisUnknown

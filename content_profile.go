@@ -59,52 +59,47 @@ type ContentProfile struct {
 	Scalar, Mixed bool
 }
 
-func describeContent(e *payloadRulesEngine, sc *ragel.Scratch, limit int, mode ContentMode) (p ContentProfile) {
-	p.Mode = mode
-	p.Bytes = sc.Stats.BytesTotal
-	p.Vector = projectContent(e, sc, limit)
-	f := &e.flags
+func measureContentShape(f *payloadFlagIDs, st *ragel.StreamStats, acts ragel.ActionFacts) (shape ContentShape) {
 	for j, id := range [...]ragel.FlagID{
 		f.morphPureInt, f.morphCleanIdent, f.morphPureHex, f.morphStandardUUID, f.morphCleanEmail, f.morphCleanTimestamp,
 		f.cleanSingleSlashPath, f.uriSchemeHTTP, f.morphOuterJSON, f.morphJWTBody, f.morphTrailingDotJWT,
 	} {
-		if sc.TrackHasFlag(ragel.TrackRaw, id) {
-			p.Shape |= 1 << j
+		if acts.Flag(ragel.TrackRaw, id) {
+			shape |= 1 << j
 		}
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.morphPureFloat) {
-		p.Shape |= ShapeNumber
+	if acts.Flag(ragel.TrackRaw, f.morphPureFloat) {
+		shape |= ShapeNumber
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.morphFormKV) {
-		p.Shape |= ShapeForm
+	if acts.Flag(ragel.TrackRaw, f.morphFormKV) {
+		shape |= ShapeForm
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.clockMember) {
-		p.Shape |= ShapeTimestampMember
+	if acts.Flag(ragel.TrackRaw, f.clockMember) {
+		shape |= ShapeTimestampMember
 	}
-	if sc.Stats.ValidUTF8 && sc.TrackHasFlag(ragel.TrackRaw, f.quantityLabel) {
-		p.Shape |= ShapeQuantityLabel
+	if st.ValidUTF8 && acts.Flag(ragel.TrackRaw, f.quantityLabel) {
+		shape |= ShapeQuantityLabel
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.exportedProps) {
-		p.Shape |= ShapeExportedProperties
+	if acts.Flag(ragel.TrackRaw, f.exportedProps) {
+		shape |= ShapeExportedProperties
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.numberedTitles) {
-		p.Shape |= ShapeNumberedTitles
+	if acts.Flag(ragel.TrackRaw, f.numberedTitles) {
+		shape |= ShapeNumberedTitles
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.facetFilter) {
-		p.Shape |= ShapeFacetFilter
+	if acts.Flag(ragel.TrackRaw, f.facetFilter) {
+		shape |= ShapeFacetFilter
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.entityRecord) {
-		p.Shape |= ShapeEntityRecord
+	if acts.Flag(ragel.TrackRaw, f.entityRecord) {
+		shape |= ShapeEntityRecord
 	}
-	if sc.TrackHasFlag(ragel.TrackRaw, f.descriptorLiteral) {
-		p.Shape |= ShapeDescriptorLiteral
+	if acts.Flag(ragel.TrackRaw, f.descriptorLiteral) {
+		shape |= ShapeDescriptorLiteral
 	}
-	st := &sc.Stats
 	if st.BytesTotal >= 16 && st.B64Chars == st.BytesTotal && st.Alphas > 0 && (st.Digits > 0 || st.Freq['='] != 0) {
-		p.Shape |= ShapeBase64
+		shape |= ShapeBase64
 	}
 	if !st.ValidUTF8 || st.Ctrls > 0 || st.NullBytes > 0 {
-		p.Shape |= ShapeOpaque
+		shape |= ShapeOpaque
 	}
 	return
 }

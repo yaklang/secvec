@@ -1,0 +1,64 @@
+package secvec_tests
+
+import (
+	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/projector"
+	"github.com/yaklang/secvec/vecplan"
+)
+
+func TestDetachedOperandFacts(t *testing.T) {
+	b := ragel.NewBuilder()
+	id := b.Chain("item", 0, ragel.Step(ragel.Alt(b.Lit("|blue|"), b.Lit(";blue;"), b.Lit("& More "))))
+	vecplan.DeclareOperandWindow(b, id)
+	p, err := b.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	for _, q := range []*ragel.Program{p, p.PureGoView()} {
+		w, err := q.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		scan := func(s string, tr ragel.TrackKind) (vecplan.OperandFacts, bool) {
+			input := []byte(s)
+			_, e := q.ScanStream(input, 0, ragel.StreamOptions{EnableInlineDecode: true, MaxDecodeBytes: 4096, CollectMorphology: true, CollectChainPositions: true}, w)
+			if e != nil {
+				t.Fatal(e)
+			}
+			facts, ok := vecplan.CaptureOperand(w.Actions(), tr, id, &w.Stats, w.Coordinates())
+			clear(input)
+			clear(w.NormBytes())
+			return facts, ok
+		}
+		for _, c := range []struct {
+			name, input string
+			t           ragel.TrackKind
+			want        projector.LabelPlacement
+		}{
+			{"words", "red|blue|green", 0, projector.WordList},
+			{"short", "red|blue|xl", 0, projector.NoPlacement},
+			{"long", "red|blue|green|white", 0, projector.WordList},
+			{"aligned", "red%7Cblue%7Cgreen", 1, projector.WordList},
+			{"mixed", "red%7Cblue|green", 1, projector.NoPlacement},
+			{"tag", "{\"color\":\"red;blue;green;white\"}", 0, projector.TagList},
+			{"tag delimiter", "{\"color\":\"red;blue;green|white\"}", 0, projector.NoPlacement},
+			{"title", "Waterside Travel & More | Weekend", 0, projector.Caption},
+			{"incomplete title", "Waterside Travel & More | X", 0, projector.NoPlacement},
+		} {
+			v, ok := scan(c.input, c.t)
+			if !ok {
+				t.Fatalf("%s missing context", c.name)
+			}
+			if _, active := scan("unrelated", 0); active {
+				t.Fatal("unmatched field published a context")
+			}
+			if got := projector.OperandPosition(v, false); got != c.want {
+				t.Errorf("%s got %v want %v", c.name, got, c.want)
+			}
+		}
+	}
+}

@@ -13,7 +13,7 @@ func (m *docContextModule) sourceExcerpts(b *ragel.Builder) {
 	for _, pair := range [...][2]string{{"/* ", "*/"}, {"{* ", "*}"}, {"<!-- ", "-->"}} {
 		closing := pair[1]
 		b.OnPrefix(ragel.PrefixTrimSOI, false, func(c *ragel.ActionCtx) {
-			if len(c.TrackBytes()) <= 512 {
+			if c.TrackLen() <= 512 {
 				c.EnterSubMachine(id)
 				c.TrackState(id).(*sourceExcerpt).close = closing
 			}

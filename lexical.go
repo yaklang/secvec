@@ -1,99 +1,13 @@
 package secvec
 
 import (
+	"errors"
 	"math"
+
+	"github.com/yaklang/secvec/vecplan"
 )
 
-const lexicalBuckets = 1 << 14
-
-// Each of up to 96 byte positions contributes two signed hashes per 3–5 gram.
-// Long inputs are sampled across their entire length with deterministic stride.
-type lexicalFeatures struct {
-	index [96 * 6]uint16
-	n     int
-}
-
-func lexicalHash(x uint64) uint64 {
-	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
-	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
-	return x ^ (x >> 31)
-}
-
-func lexicalKey(x uint64) uint16 {
-	h := lexicalHash(x)
-	return uint16(h&(lexicalBuckets-1)) | uint16(h>>63)<<15
-}
-
-// If all five bytes are present, shifting the leading marker along with
-// the window yields the same prefixes as appending one byte at a time.
-func (f *lexicalFeatures) addWindow(window uint64) {
-	const a, b = 0x9e3779b97f4a7c15, 0xd6e8feb86659fd93
-	x := uint64(1)<<40 | window&((1<<40)-1)
-	keys := f.index[f.n : f.n+6]
-	keys[0], keys[1] = lexicalKey((x>>16)+a), lexicalKey((x>>16)+b)
-	keys[2], keys[3] = lexicalKey((x>>8)+a), lexicalKey((x>>8)+b)
-	keys[4], keys[5] = lexicalKey(x+a), lexicalKey(x+b)
-	f.n += 6
-}
-
-func (f *lexicalFeatures) addPair(gram uint64) {
-	const a, b = 0x9e3779b97f4a7c15, 0xd6e8feb86659fd93
-	f.index[f.n], f.index[f.n+1] = lexicalKey(gram+a), lexicalKey(gram+b)
-	f.n += 2
-}
-
-func lexicalPrefix(raw []byte) uint64 {
-	_ = raw[2]
-	return uint64(lexicalByte[raw[0]])<<16 | uint64(lexicalByte[raw[1]])<<8 | uint64(lexicalByte[raw[2]])
-}
-
-func (f *lexicalFeatures) collect(raw []byte) {
-	f.n = 0
-	if len(raw) < 3 {
-		return
-	}
-	window := lexicalPrefix(raw)
-	if len(raw) >= 99 {
-		// Positions 0,2,...,62. After position 62, the low three bytes
-		// are already the prefix of the next sample at position 64.
-		for i := 3; i < 67; i += 2 {
-			window = window<<16 | uint64(lexicalByte[raw[i]])<<8 | uint64(lexicalByte[raw[i+1]])
-			f.addWindow(window)
-		}
-		raw = raw[64:]
-		if stride := 1 + (len(raw)-3)/64; stride > 1 {
-			// Wide strides can skip bytes entirely. Read only sampled positions.
-			// 64*stride > len(raw)-3 bounds this loop to 64 samples.
-			for i := 0; i <= len(raw)-3; i += stride {
-				if i != 0 {
-					window = lexicalPrefix(raw[i:])
-				}
-				if i+4 >= len(raw) {
-					x := uint64(1)<<24 | window&0xffffff
-					f.addPair(x)
-					if len(raw)-i == 4 {
-						f.addPair(x<<8 | uint64(lexicalByte[raw[i+3]]))
-					}
-					break
-				}
-				f.addWindow(window<<16 | uint64(lexicalByte[raw[i+3]])<<8 | uint64(lexicalByte[raw[i+4]]))
-			}
-			return
-		}
-	}
-	// Dense positions use each folded byte once, including the short tails.
-	if len(raw) > 3 {
-		window = window<<8 | uint64(lexicalByte[raw[3]])
-		for _, b := range raw[4:] {
-			window = window<<8 | uint64(lexicalByte[b])
-			f.addWindow(window)
-		}
-		x := uint64(1)<<32 | window&0xffffffff
-		f.addPair(x >> 8)
-		f.addPair(x)
-	}
-	f.addPair(uint64(1)<<24 | window&0xffffff)
-}
+const lexicalBuckets = vecplan.LexicalBuckets
 
 type quantizedLexical struct {
 	classes int
@@ -185,25 +99,23 @@ func (q *quantizedLexical) indexRows() {
 
 // The built-in head starts with a zero residual. Skip only zero weights,
 // preserving the order of every signed feature, including repeated buckets.
-func (s *lexicalRows) project(raw []byte, scale float32, out *[64]float32) {
-	var f lexicalFeatures
-	f.collect(raw)
-	if f.n == 0 {
+func (s *lexicalRows) project(f *vecplan.LexicalKeys, scale float32, out *[64]float32) {
+	if f.Count == 0 {
 		return
 	}
-	scale /= float32(math.Sqrt(float64(f.n)))
+	scale /= float32(math.Sqrt(float64(f.Count)))
 	// Scale by every feature, then compact the nonempty rows stably.
 	// The built-in head starts at +0 and the model admits only finite,
 	// bounded scales. Empty rows therefore contribute exactly zero.
-	kept := f.n
+	kept := f.Count
 	if used := s.used; used != nil && kept >= 12 {
 		kept = 0
-		for _, k := range f.index[:f.n] {
-			f.index[kept] = k
+		for _, k := range f.Index[:f.Count] {
+			f.Index[kept] = k
 			kept += int(used[k&(lexicalBuckets-1)])
 		}
 	}
-	for _, k := range f.index[:kept] {
+	for _, k := range f.Index[:kept] {
 		i := int(k & (lexicalBuckets - 1))
 		w := math.Float32frombits(math.Float32bits(scale) ^ uint32(k&0x8000)<<16)
 
@@ -224,14 +136,17 @@ func (s *lexicalRows) project(raw []byte, scale float32, out *[64]float32) {
 }
 
 func (q *quantizedLexical) ProjectResidualLogits(raw []byte, logits []float32) {
-	var f lexicalFeatures
-	f.collect(raw)
-	if f.n == 0 {
+	var f vecplan.LexicalKeys
+	f.Collect(raw)
+	q.addDense(&f, logits)
+}
+func (q *quantizedLexical) addDense(f *vecplan.LexicalKeys, logits []float32) {
+	if f.Count == 0 {
 		return
 	}
 	n := minInt(len(logits), q.classes)
-	scale := q.scale / float32(math.Sqrt(float64(f.n)))
-	for _, k := range f.index[:f.n] {
+	scale := q.scale / float32(math.Sqrt(float64(f.Count)))
+	for _, k := range f.Index[:f.Count] {
 		off := int(k&(lexicalBuckets-1)) * q.classes
 		w := scale
 		if k>>15 != 0 {
@@ -250,14 +165,22 @@ func (m *Model) projectLexical(payload []byte, residual *[64]float32, n int) {
 		return
 	}
 	if q, ok := m.lexical.(*quantizedLexical); ok {
-		if q.sparse != nil && n >= q.classes {
-			q.sparse.project(payload, q.scale, residual)
-			return
-		}
-		q.ProjectResidualLogits(payload, residual[:n])
+		var keys vecplan.LexicalKeys
+		keys.Collect(payload)
+		q.add(&keys, residual, n)
 	} else {
 		addCustomResidual(m.lexical, payload, residual, n)
 	}
+}
+
+// The key buffer belongs to this projection, so a sparse table can
+// compact unused rows in place. No byte spelling enters the accumulator.
+func (q *quantizedLexical) add(f *vecplan.LexicalKeys, residual *[64]float32, n int) {
+	if q.sparse != nil && n >= q.classes {
+		q.sparse.project(f, q.scale, residual)
+		return
+	}
+	q.addDense(f, residual[:n])
 }
 
 // Convert the pure-Go head buffers in place before applying the lexical residual.
@@ -351,4 +274,181 @@ func (m *Model) lexicalGate(raw []float32, maxSim float32) (float64, float32) {
 		}
 	}
 	return gate, gain
+}
+
+// LexicalProjector is a detached, read-only residual table. It projects
+// committed keys only. The original weight order is retained for exact
+// dense comparisons and for partial class widths.
+type LexicalProjector struct{ table quantizedLexical }
+
+// LexicalLayout explains the compiled storage without exposing its arrays.
+type LexicalLayout struct {
+	Classes, TailEntries int
+	Sparse, SkipsEmpty   bool
+}
+
+// CompileLexicalProjector owns a copy of the bucket-major signed table.
+func CompileLexicalProjector(classes int, scale float32, weights []int8) (*LexicalProjector, error) {
+	if classes < 1 || classes > 64 || len(weights) != classes*lexicalBuckets || !(scale > 0 && scale < math.MaxFloat32/(128*24)) {
+		return nil, errors.New("secvec: invalid lexical projection layout")
+	}
+	p := &LexicalProjector{quantizedLexical{classes: classes, scale: scale, weights: append([]int8(nil), weights...)}}
+	p.table.indexRows()
+	return p, nil
+}
+
+func (p *LexicalProjector) Layout() (r LexicalLayout) {
+	if p == nil {
+		return
+	}
+	r.Classes = p.table.classes
+	if q := p.table.sparse; q != nil {
+		r.Sparse = true
+		r.SkipsEmpty = q.used != nil
+		r.TailEntries = len(q.tail)
+	}
+	return
+}
+
+// Project uses the same row selection as model inference. It leaves
+// keys reusable, including when an indexed table compacts empty rows.
+// The result is a residual, not a probability.
+func (p *LexicalProjector) Project(keys *vecplan.LexicalKeys, n int) (out [64]float32, ok bool) {
+	if p == nil || p.table.classes == 0 || keys == nil || keys.Count < 0 || keys.Count > len(keys.Index) || n < 0 || n > len(out) {
+		return
+	}
+	f := *keys
+	p.table.add(&f, &out, n)
+	return out, true
+}
+
+// Dense computes the original class-column sum for independent checks.
+func (p *LexicalProjector) Dense(keys *vecplan.LexicalKeys, n int) (out [64]float32, ok bool) {
+	if p == nil || p.table.classes == 0 || keys == nil || keys.Count < 0 || keys.Count > len(keys.Index) || n < 0 || n > len(out) {
+		return
+	}
+	p.table.addDense(keys, out[:n])
+	return out, true
+}
+
+// ProjectResidualLogits implements LexicalResidualProjector. The feature
+// extraction uses the same bounded gram plan as the serving path.
+func (p *LexicalProjector) ProjectResidualLogits(raw []byte, out []float32) {
+	if p != nil && p.table.classes > 0 {
+		p.table.ProjectResidualLogits(raw, out)
+	}
+}
+
+// FitLexicalProjector fits a detached residual head on supplied training
+// samples. The source model is not modified.
+func FitLexicalProjector(m *Model, training []Sample) (*LexicalProjector, error) {
+	if m == nil || len(training) == 0 {
+		return nil, errors.New("secvec: missing lexical training data")
+	}
+	ids := make(map[string]int, len(m.Classes))
+	for i, c := range m.Classes {
+		ids[c.Meta.Name] = i
+	}
+	q, err := fitLexicalResidual(m, training, ids)
+	if err != nil {
+		return nil, err
+	}
+	return &LexicalProjector{table: *q}, nil
+}
+
+// LexicalConfig is the calibration attached to a payload head. Optional
+// calibration slices are copied and validated with the model codec.
+type LexicalConfig struct {
+	Projector                                                     LexicalResidualProjector
+	Damping                                                       bool
+	PrefixTemperature, VectorTemperature, PrefixVectorTemperature float32
+	PrefixBias, VectorBias, PrefixVectorBias                      []float32
+}
+
+// WithLexical compiles an independent model snapshot. A user-defined
+// projector is retained by reference and must be safe for concurrent use.
+func (m *Model) WithLexical(c LexicalConfig) (*Model, error) {
+	if m == nil || len(m.Classes) == 0 {
+		return nil, errInvalidModelFile
+	}
+	v := *m
+	var head LexicalResidualProjector = c.Projector
+	if q, ok := c.Projector.(*LexicalProjector); ok {
+		if q == nil || q.table.classes <= 0 || q.table.classes > len(m.Classes) {
+			return nil, errInvalidModelFile
+		}
+		head = &q.table
+	}
+	h := modelExtensionHeader{LogitFusion: true, DampLexical: c.Damping, BoundedSuppression: m.boundedSuppression, CoherentCalibration: m.coherentCalibration,
+		PrefixTemp: m.prefixTemp, PrefixBias: m.prefixBias, VectorCal: m.vectorCal, PrefixVectorCal: m.prefixVectorCal}
+	if c.PrefixTemperature != 0 || len(c.PrefixBias) != 0 {
+		h.PrefixTemp = c.PrefixTemperature
+		h.PrefixBias = c.PrefixBias
+	}
+	if c.VectorTemperature != 0 || len(c.VectorBias) != 0 {
+		h.VectorCal = &neuralCalibration{Temp: c.VectorTemperature, Bias: c.VectorBias}
+	}
+	if c.PrefixVectorTemperature != 0 || len(c.PrefixVectorBias) != 0 {
+		h.PrefixVectorCal = &neuralCalibration{Temp: c.PrefixVectorTemperature, Bias: c.PrefixVectorBias}
+	}
+	if err := v.applyExtensionHeader(h, modelFormatVersionV3); err != nil {
+		return nil, err
+	}
+	v.lexical = head
+	return v.Clone(), nil
+}
+
+// LexicalState describes active calibrations without returning weight arrays.
+type LexicalState struct {
+	Active, LogitFusion, Damping, VectorCalibrated bool
+	VectorTemperature                              float32
+}
+
+func (m *Model) LexicalState() (s LexicalState) {
+	if m == nil {
+		return
+	}
+	s.Active = m.lexical != nil
+	s.LogitFusion, s.Damping = m.logitFusion, m.dampLexical
+	if c := m.vectorCal; c != nil {
+		s.VectorCalibrated = true
+		s.VectorTemperature = c.Temp
+	}
+	return
+}
+
+// ProjectResidual returns the class residual produced for a single head.
+func (m *Model) ProjectResidual(payload []byte) (v [64]float32) {
+	if m != nil {
+		m.projectLexical(payload, &v, min(len(m.Classes), len(v)))
+	}
+	return
+}
+
+// FuseResidual combines two independent probability vectors with the
+// lexical residual. It copies both vectors before converting to log space.
+func (m *Model) FuseResidual(input []float32, payload []byte, maxSim float32, proto, net []float64, projector LexicalResidualProjector, damped bool) ([]float64, bool) {
+	if m == nil || len(m.Classes) == 0 || len(m.Classes) > 64 || len(proto) != len(m.Classes) || len(net) != len(m.Classes) || len(input) != DimPVec && len(input) != DimPVec2x && len(input) != DimPVec4x {
+		return nil, false
+	}
+	head := *m
+	head.lexical = projector
+	head.dampLexical = damped
+	logits := head.ProjectResidual(payload)
+	out := append([]float64(nil), net...)
+	head.fuseLogits(input, &logits, maxSim, append([]float64(nil), proto...), out, len(net))
+	return out, true
+}
+
+// LexicalHead returns a read-only view of a built-in table. Custom
+// projectors remain owned by the caller and are not exposed.
+func (m *Model) LexicalHead() (*LexicalProjector, bool) {
+	if m == nil {
+		return nil, false
+	}
+	q, ok := m.lexical.(*quantizedLexical)
+	if !ok || q == nil {
+		return nil, false
+	}
+	return &LexicalProjector{table: *q}, true
 }

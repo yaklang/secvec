@@ -3,7 +3,8 @@ package secvec
 import (
 	"math"
 
-	"github.com/yaklang/secvec/morpheme"
+	"github.com/yaklang/minirehs/morpheme"
+	"github.com/yaklang/minirehs/ragel"
 )
 
 //go:generate go test -mod=readonly -tags secvec_morpheme_gen -run ^TestGenerateMorphemeModel$ -count=1 .
@@ -28,148 +29,216 @@ const (
 	islandDims      = sequenceDims + 2
 )
 
+// IslandFeatures is a detached readout of the local relation head.
+// Coordinates belong to this model version, independently of PVec.
+// The model owns the weight tables. No scanner or field view is retained.
+type IslandFeatures struct{ values [islandDims]float32 }
+
+func (x IslandFeatures) Len() int         { return len(x.values) }
+func (x IslandFeatures) At(i int) float32 { return x.values[i] }
+
+// ProjectIslandFeatures consumes a finished Minirehs workspace. A nil
+// semantic vector selects the content core used by the relation head.
+// A supplied vector must describe the same field.
+func ProjectIslandFeatures(w *morpheme.Workspace, semantic *morpheme.Semantic128) IslandFeatures {
+	if semantic == nil {
+		v := w.ProjectContentCoreVector()
+		semantic = &v
+	}
+	return IslandFeatures{values: islandFeatures(w, semantic)}
+}
+
+// RelationScore returns the strongest label and its model score. It is
+// neither a calibrated probability nor an independent detection.
+func (x IslandFeatures) RelationScore() (string, float32) {
+	return (*familyTrace)(nil).inferIsland(&x.values, &relationIslandWeights)
+}
+
+// HasLabelRecord reads the coordinate set by the closed symbolic
+// record proof. In particular, it does not infer labels from spelling.
+func (x IslandFeatures) HasLabelRecord() bool { return x.values[coreSemanticDims+39] != 0 }
+
+// IslandRoles describes ownership within a completed reduction. These
+// are independent projection inputs, not verdicts or score boosts.
+type IslandRoles struct {
+	Available, Controlled, Delay, Versioned bool
+	CallPredicate, Metadata, Measured       bool
+}
+
+// ProjectIslandRoles consumes the retained call, argument and scalar
+// facts. No source spelling or mutable workspace escapes.
+func ProjectIslandRoles(w *morpheme.Workspace) (r IslandRoles) {
+	if _, done := w.InputExtent(); !done || w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
+		return r
+	}
+	r.Available = true
+	if a := w.EffectiveArguments(); a != nil {
+		r.Controlled = controlledScalar(a.Words())
+	}
+	if g := w.EffectiveGuardedCall(); g != nil {
+		r.Delay = delayOperand(g)
+	}
+	r.Versioned = scalarNotation(w) == notationVersioned
+	if c, ok := w.EffectiveCallPredicate(); ok {
+		r.CallPredicate = true
+		r.Metadata = metadataRoutine(w, c.Leaf)
+		r.Measured = measuredValue(w, c.Outer)
+	}
+	return r
+}
+
+// IslandDemand accumulates grammar subscriptions from field statistics.
+// Use one zero value per field. Two views can contribute independently,
+// but their masks must never be merged to complete a token shape.
+type IslandDemand struct{ gates islandGate }
+
+// Observe merges only facts from the current statistical observation.
+func (d *IslandDemand) Observe(st *ragel.StreamStats) {
+	if st != nil {
+		d.gates.observe(st)
+	}
+}
+
+// IslandSubscriptions is a detached subset of the production admissions.
+type IslandSubscriptions struct{ Predicate, Method, Qualified, MemberWrite, Transfer bool }
+
+func (d IslandDemand) Subscriptions() IslandSubscriptions {
+	g := d.gates
+	return IslandSubscriptions{Predicate: g.predicate(), Method: g.method, Qualified: g.qualified, MemberWrite: g.memberWrite, Transfer: g.transfer}
+}
+
+// IslandTrackShapes reports eligibility for one spelling. Keep leading
+// and trailing bytes together with the mask from that same track.
+type IslandTrackShapes struct{ Attached, MemberCall bool }
+
+func ProjectIslandTrack(t ragel.TrackTrimStats, mask [4]uint64) IslandTrackShapes {
+	return IslandTrackShapes{Attached: attachedShape(t, mask), MemberCall: memberCallShape(t, mask)}
+}
+
+// IslandHead selects one local contributor for diagnostics. Its output
+// never replaces the enclosing field decision or changes the winning span.
+// Select the corresponding field grammar in the Minirehs request before
+// reduction. No outer transform is assumed by IslandRelativePath.
+type IslandHead uint8
+
+const (
+	IslandCombined IslandHead = iota
+	IslandDispatch
+	IslandScalar
+	IslandInterpolation
+	IslandRecordConflict
+	IslandMessageConflict
+	IslandApplication
+	IslandLinePair
+	IslandMapping
+	IslandMemberWrite
+	IslandRequest
+	IslandRelativePath
+	IslandRelay
+	IslandStylesheet
+	IslandTaggedCall
+	IslandCounted
+	IslandTransfer
+)
+
+// IslandBindings reports which operands belong to this one grammar island.
+// These structural features alone do not establish a family or verdict.
+type IslandBindings struct {
+	Numeric, Clause, ProjectionComparison bool
+}
+
+// ProjectIslandBindings reads only the typed operator and operand facts.
+func ProjectIslandBindings(g morpheme.GrammarIsland) IslandBindings {
+	return IslandBindings{Numeric: boundNumeric(&g), Clause: boundClause(&g), ProjectionComparison: boundProjectionComparison(g)}
+}
+
+// IslandAssessment describes local evidence before the enclosing field
+// policy. Available distinguishes a completed check with no match from
+// incomplete input or an unknown head. Scores are model outputs. Ranges
+// refer to the original spelling.
+type IslandAssessment struct {
+	RawStart, RawEnd                                uint32
+	Family                                          string
+	Score                                           float32
+	Available, Recovered, Decoded, Contextual       bool
+	Structural, PercentLiteral, TypedSource, Visual bool
+	Status                                          morpheme.AnalysisStatus
+}
+
+// AssessIslands returns the selected evidence in the detector's usual order.
+func AssessIslands(w *morpheme.Workspace) IslandAssessment {
+	return IslandCombined.Assess(w)
+}
+
+// Assess evaluates only the requested contributor on a completed Minirehs
+// workspace. It never parses the input or stores the workspace.
+func (head IslandHead) Assess(w *morpheme.Workspace) IslandAssessment {
+	if w == nil {
+		return IslandAssessment{}
+	}
+	r := IslandAssessment{Status: w.Status}
+	size, sealed := w.InputExtent()
+	if !sealed || w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
+		return r
+	}
+	var trace *familyTrace
+	var d islandDecision
+	switch head {
+	case IslandCombined:
+		d = trace.islandDecisionFor(w)
+	case IslandDispatch:
+		d = trace.dispatchDecision(w)
+	case IslandScalar:
+		d = trace.scalarDecision(w)
+	case IslandInterpolation:
+		d = trace.interpolationDecision(w)
+	case IslandRecordConflict:
+		d = recordConflict(w)
+	case IslandMessageConflict:
+		d = messageConflict(w)
+	case IslandApplication:
+		d = trace.applicationDecision(w)
+	case IslandLinePair:
+		d = splitReference(w)
+	case IslandMapping:
+		d = mappedExtension(w)
+	case IslandMemberWrite:
+		d = memberWriteDecision(w)
+	case IslandRequest:
+		d = trace.requestRelation(w)
+	case IslandRelativePath:
+		d = relativeDecision(w, 0)
+	case IslandRelay:
+		d = scriptRelay(w)
+	case IslandStylesheet:
+		d = stylesheetReference(w)
+	case IslandTaggedCall:
+		d = taggedCallableDecision(w)
+	case IslandCounted:
+		d = countedDecision(w, int(size))
+	case IslandTransfer:
+		d = trace.transferDecision(w, size)
+	default:
+		return r
+	}
+	return islandReadout(r.Status, d)
+}
+
+func islandReadout(status morpheme.AnalysisStatus, d islandDecision) IslandAssessment {
+	r := IslandAssessment{Status: status, Available: true, Visual: d.visual}
+	r.Structural, r.PercentLiteral, r.TypedSource = d.structural, d.percentLiteral, d.typedSource
+	r.RawStart, r.RawEnd, r.Family, r.Score = d.start, d.end, d.family, d.strength
+	r.Recovered, r.Decoded, r.Contextual = d.recover, d.decoded, d.contextual
+	return r
+}
+
 func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) [islandDims]float32 {
 	return projectIslands(w, mv, containedCall(w))
 }
 
-func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morpheme.CompositeAtom) (x [islandDims]float32) {
-	projectCore(x[:], mv)
-	v := x[coreSemanticDims:]
-	for _, g := range w.EffectiveIslands() {
-		h, b := g.Head, g.Binding
-		if h.Flags&morpheme.CompFlagInsideDocFence != 0 {
-			continue
-		}
-		if b.Terminated {
-			v[0] = 1
-		}
-		if h.Kind == morpheme.CompClause {
-			v[1] = 1
-			if boundClause(&g) {
-				v[10] = 1
-			}
-		}
-		if h.Kind != morpheme.CompPredicateFragment {
-			continue
-		}
-		v[2] = 1
-		if boundProjectionComparison(g) {
-			v[23] = 1
-		}
-		if b.Numeric {
-			v[3] = 1
-		}
-		if b.Edge != morpheme.AtomNone {
-			v[4] = 1
-		}
-		if !boundNumeric(&g) {
-			continue
-		}
-		projectBoundComparison(v, b.OperandTruth, b.LeftNumeric, h.Frag == morpheme.FragIsolatedPredicate, b.Terminated)
-	}
-	if call.Kind != morpheme.CompNone {
-		v[13] = 1
-	}
-	for _, g := range w.EffectiveProjections() {
-		// Never pool separate partial expressions into a satisfied edge.
-		if g.Connector {
-			v[14] = 1
-		}
-		if g.Source {
-			v[15] = 1
-		}
-		if g.List {
-			v[16] = 1
-		}
-		if g.Predicate {
-			v[17] = 1
-		}
-		if markedProjection(g) {
-			v[18] = 1
-		}
-		if boundProjection(g) {
-			v[19] = 1
-		}
-		if g.Constants > 1 {
-			v[20] = 1
-		}
-		if g.Calls > 1 {
-			v[21] = 1
-		}
-		if projectedText(g) {
-			v[22] = 1
-		}
-		if g.Source && g.Transform&morpheme.TransformControl != 0 {
-			v[24] = 1
-		}
-	}
-	for _, c := range w.EffectiveStatementCalls() {
-		v[25] = 1
-		head, arg := invocationRoles(c)
-		if head {
-			v[26] = 1
-		}
-		if arg {
-			v[27] = 1
-		}
-		if head && arg {
-			v[28] = 1
-		}
-	}
-	if a, ok := w.EffectiveWordApplication(); ok {
-		v[29] = 1
-		if a.Qualified {
-			v[30] = 1
-		}
-		if a.Octets {
-			v[31] = 1
-		}
-		if a.HasPrefix() {
-			v[32] = 1
-		}
-		if a.HasScheme() {
-			v[33] = 1
-		}
-		if boundWordApplication(a) {
-			v[34] = 1
-		}
-	}
-	for _, b := range w.EffectiveLiteralBindings() {
-		if b.ElementEnd == 0 {
-			continue
-		}
-		v[35] = 1
-		if depth := b.Value.AssignedCall(); depth > 0 {
-			v[36] = 1
-			if depth > 1 {
-				v[37] = 1
-			}
-			if executableAttribute(&b) {
-				v[38] = 1
-			}
-		}
-	}
-	if memberLabels(w) {
-		v[39] = 1
-	}
-	for _, seq := range w.EffectiveSequences() {
-		if boundSequence(seq) {
-			v[40] = 1
-			if seen, balanced := w.DocumentFences(); seen && balanced {
-				v[41] = 1
-			}
-		}
-	}
-	if m := w.EffectiveMemberCall(); m != nil {
-		v[42] = 1
-		if navigationRole(m) {
-			v[43] = 1
-		}
-	}
-	if scalarNotation(w) != notationNone {
-		v[9] = 1
-	}
-	return
+func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morpheme.CompositeAtom) [islandDims]float32 {
+	facts := measureIslandRelations(w, call)
+	return facts.project(mv)
 }
 
 func projectBoundComparison(v []float32, truth morpheme.EvalTruth, numeric, isolated, terminated bool) {
@@ -463,24 +532,6 @@ func scalarNotation(w *morpheme.Workspace) notation {
 	return notationNone
 }
 
-// A value-dependent report formula and a constant guard can share
-// virtually all token counts. Keep the dependency relation local.
-func guardFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandDims]float32) {
-	if c, ok := w.EffectiveProjectedChoice(); ok {
-		return projectGuard(c, mv)
-	}
-	if c, ok := w.EffectiveCallPredicate(); ok {
-		return projectCallPredicate(w, c, mv)
-	}
-	if t := w.EffectiveStatementTail(); t != nil {
-		return projectStatementTail(t, mv)
-	}
-	if q, ok := w.EffectiveQuotedOperand(); ok {
-		return projectQuotedOperand(q, mv)
-	}
-	s, _ := w.EffectiveScalarExpression()
-	return projectScalarExpression(s, mv)
-}
 func projectStatementTail(t *morpheme.StatementTail, mv *morpheme.Semantic128) (x [islandDims]float32) {
 	projectCore(x[:], mv)
 	v := x[coreSemanticDims:]
@@ -735,6 +786,54 @@ func (trace *familyTrace) inferProjected(x *[islandDims]float32, matrix []island
 		trace.observe(headSource(matrix), matrix, scores[:len(matrix)], best, den)
 	}
 	return matrix[best].Label, float32(1 / den)
+}
+
+// IslandModelLayout describes the active input prefix of one label
+// on each immutable head. Width is one past the last nonzero weight.
+// Diagnostic callers can verify schema compatibility without acquiring
+// mutable model weights.
+type IslandModelLayout struct {
+	BaseLabel, AttributionLabel, RelationLabel                              string
+	BaseWidth, BaseLimit, AttributionWidth, AttributionLimit, RelationWidth int
+}
+
+// IslandModelRows exports a detached layout in classifier order.
+func IslandModelRows() []IslandModelLayout {
+	width := func(row *islandWeightRow) int {
+		for i := len(row.Coef); i > 0; i-- {
+			if row.Coef[i-1] != 0 {
+				return i
+			}
+		}
+		return 0
+	}
+	rows := make([]IslandModelLayout, len(islandWeights))
+	for i := range rows {
+		a, b, c := &islandWeights[i], &jointIslandWeights[i], &relationIslandWeights[i]
+		rows[i] = IslandModelLayout{BaseLabel: a.Label, AttributionLabel: b.Label, RelationLabel: c.Label,
+			BaseWidth: width(a), BaseLimit: baseIslandDims, AttributionWidth: width(b), AttributionLimit: attributionDims, RelationWidth: width(c)}
+	}
+	return rows
+}
+
+// IslandOperand records the extent and transforms of a bound argument,
+// without leaking the borrowed decoded bytes of the grammar.
+type IslandOperand struct {
+	RawStart, RawEnd              uint32
+	Transform, SeparatorTransform morpheme.TransformMask
+	Nested                        bool
+}
+
+// RequestOperand returns only an operand owned by one complete target.
+func RequestOperand(w *morpheme.Workspace) (IslandOperand, bool) {
+	if _, done := w.InputExtent(); !done || w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
+		return IslandOperand{}, false
+	}
+	a, ok := requestOperand(w)
+	if !ok {
+		return IslandOperand{}, false
+	}
+	return IslandOperand{RawStart: a.RawStart, RawEnd: a.RawEnd, Transform: a.Transform, SeparatorTransform: a.SeparatorTransform, Nested: a.Nested}, true
 }
 
 type islandWeightRow struct {

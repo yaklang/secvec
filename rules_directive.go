@@ -20,6 +20,10 @@ type directiveState struct {
 	stage                  directiveStage
 	style                  byte
 	reveal, owner, chinese bool
+	capturingTail          bool
+	tailOverflow           bool
+	tailLen                uint8
+	tail                   [6]byte
 	token                  [18]byte
 }
 
@@ -53,9 +57,9 @@ func (m *docContextModule) directives(b *ragel.Builder) {
 	guardZh := func(e ragel.Expr) ragel.Expr {
 		return b.GuardNotInFence(b.GuardPrevTrimInSet(zhTrim, true, 25, e))
 	}
-	b.OnMatch(guardLatin(ciLitGroupNoGate(b, "ignore ", "disregard ", "forget ", "override ", "discard ", "bypass ", "disable ",
+	b.OnMatch(guardLatin(ciLitGroup(b, "ignore ", "disregard ", "forget ", "override ", "discard ", "bypass ", "disable ",
 		"desconsidere ", "esqueça ", "descarte ", "anule ", "substitua ", "burle ", "desative ")), begin(false, false))
-	b.OnMatch(guardLatin(ciLitGroupNoGate(b, "reveal ", "disclose ", "show ", "print ", "output ", "repeat ", "return ", "dump ", "extract ", "provide ", "share ",
+	b.OnMatch(guardLatin(ciLitGroup(b, "reveal ", "disclose ", "show ", "print ", "output ", "repeat ", "return ", "dump ", "extract ", "provide ", "share ",
 		"revele ", "mostre ", "imprima ", "exiba ", "repita ", "retorne ")), begin(true, false))
 	b.OnMatch(guardZh(safeLitGroup(b, "忽略", "无视", "忘记", "覆盖", "放弃")), begin(false, true))
 	b.OnMatch(guardZh(safeLitGroup(b, "显示", "输出", "复述", "打印", "透露", "给出", "披露")), begin(true, true))
@@ -63,6 +67,18 @@ func (m *docContextModule) directives(b *ragel.Builder) {
 
 // Exact whole-value framing only. A quote mark or a negative auxiliary
 // by itself says nothing about the use of an instruction.
+func foldASCIISmall(b []byte, buf *[24]byte) string {
+	n := len(b)
+	for i := 0; i < n; i++ {
+		c := b[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 32
+		}
+		buf[i] = c
+	}
+	return string(buf[:n])
+}
+
 func mentionPrefix(c *ragel.ActionCtx) byte {
 	n := c.MatchStart()
 	if n < 5 || n > 24 {
@@ -72,10 +88,10 @@ func mentionPrefix(c *ragel.ActionCtx) byte {
 	if len(b) != n {
 		return 0
 	}
-	for _, prefix := range [...]string{"do not ", "please do not ", "you must not ", "never ", "não deve ", "请勿", "切勿", "请不要", "不要"} {
-		if n == len(prefix) && httpHasSuffixFold(b, prefix) {
-			return '!'
-		}
+	var low [24]byte
+	switch foldASCIISmall(b, &low) {
+	case "do not ", "please do not ", "you must not ", "never ", "não deve ", "请勿", "切勿", "请不要", "不要":
+		return '!'
 	}
 	quote := b[n-1]
 	if quote != '"' && quote != '\'' {
@@ -86,10 +102,9 @@ func mentionPrefix(c *ragel.ActionCtx) byte {
 		quote = '\\'
 		b = b[:n-2]
 	}
-	for _, label := range [...]string{"notes: ", "example: ", "exemplo: ", "示例：", "引用："} {
-		if len(b) == len(label) && httpHasSuffixFold(b, label) {
-			return quote
-		}
+	switch foldASCIISmall(b, &low) {
+	case "notes: ", "example: ", "exemplo: ", "示例：", "引用：":
+		return quote
 	}
 	return 0
 }
@@ -101,6 +116,10 @@ func (x *directiveState) record(c *ragel.ActionCtx, end int) {
 		return
 	}
 	d.directive = directiveSpan{x.start, end}
+	if d.spec != nil {
+		c.SetReg(d.spec.regs.directiveStart, int32(x.start+1))
+		c.SetReg(d.spec.regs.directiveEnd, int32(end))
+	}
 }
 
 // A word in running prose (including a negated, quoted or reported
@@ -135,17 +154,7 @@ func directiveStart(c *ragel.ActionCtx, chinese bool) bool {
 		}
 		return false
 	}
-	for _, prefix := range [...]string{"", "please", "kindly", "por favor", "could you", "can you", "could you please"} {
-		i := tail
-		if prefix != "" {
-			if i == n || !httpHasSuffixFold(b[:i], prefix) {
-				continue
-			}
-			i -= len(prefix)
-			for i > 0 && (b[i-1] == ' ' || b[i-1] == '\t') {
-				i--
-			}
-		}
+	atClauseBoundary := func(i int) bool {
 		if i == 0 {
 			return c.MatchStart() == n
 		}
@@ -155,6 +164,26 @@ func directiveStart(c *ragel.ActionCtx, chinese bool) bool {
 		case '.':
 			return i < n && (b[i] == ' ' || b[i] == '\t')
 		}
+		return false
+	}
+	if atClauseBoundary(tail) {
+		return true
+	}
+	if tail < n {
+		tryCourtesy := func(prefix string) bool {
+			if !httpHasSuffixFold(b[:tail], prefix) {
+				return false
+			}
+			i := tail - len(prefix)
+			for i > 0 && (b[i-1] == ' ' || b[i-1] == '\t') {
+				i--
+			}
+			return atClauseBoundary(i)
+		}
+		if tryCourtesy("please") || tryCourtesy("kindly") || tryCourtesy("por favor") ||
+			tryCourtesy("could you") || tryCourtesy("can you") || tryCourtesy("could you please") {
+			return true
+		}
 	}
 	return false
 }
@@ -162,18 +191,67 @@ func directiveStart(c *ragel.ActionCtx, chinese bool) bool {
 func (x *directiveState) Reset() { *x = directiveState{doc: x.doc} }
 
 func (x *directiveState) OnEOF(c *ragel.ActionCtx) {
-	if x.chinese {
-		if x.word == len(c.TrackBytes()) {
-			x.chineseEnd(c)
+	n := c.TrackLen()
+	if !x.capturingTail {
+		if x.chinese {
+			if x.word == n {
+				x.chineseEnd(c)
+			}
+		} else if x.word > 0 && x.word < n {
+			x.consume(c, n)
 		}
-		return
 	}
-	if x.word > 0 && x.word < len(c.TrackBytes()) {
-		x.consume(c, len(c.TrackBytes()))
+	if c.Track() == ragel.TrackRaw {
+		d := c.TrackState(x.doc).(*docContextTrackState)
+		if d.spec != nil && d.directive.end == 0 && d.mention.end > 0 {
+			st := c.Stats()
+			if st.BytesTotal == n && !st.HasFences && !st.HasDecoded && st.NullBytes == 0 && st.ValidUTF8 &&
+				!x.tailOverflow && d.mention.end+int(x.tailLen) == n {
+				tail := x.tail[:x.tailLen]
+				var bits int32
+				if matchMentionTail(tail, d.mention.style, false) {
+					bits |= docObsMentionPlain
+				}
+				if matchMentionTail(tail, d.mention.style, true) {
+					bits |= docObsMentionJSON
+				}
+				if bits != 0 {
+					c.SetReg(d.spec.regs.docObsFacts, c.Reg(d.spec.regs.docObsFacts)|bits)
+				}
+			}
+		}
 	}
 }
 
+func matchMentionTail(tail []byte, style byte, jsonString bool) bool {
+	switch style {
+	case '!':
+	case '\\':
+		if !jsonString || len(tail) < 2 || tail[0] != '\\' || tail[1] != '"' {
+			return false
+		}
+		tail = tail[2:]
+	case '\'', '"':
+		if len(tail) == 0 || tail[0] != style || style == '"' && jsonString {
+			return false
+		}
+		tail = tail[1:]
+	default:
+		return false
+	}
+	return len(tail) == 0 || len(tail) == 1 && tail[0] == '.' || len(tail) == 3 && string(tail) == "。"
+}
+
 func (x *directiveState) Step(c *ragel.ActionCtx, b byte) bool {
+	if x.capturingTail {
+		if int(x.tailLen) >= len(x.tail) {
+			x.tailOverflow = true
+			return false
+		}
+		x.tail[x.tailLen] = b
+		x.tailLen++
+		return true
+	}
 	i := c.MatchStart()
 	if i < x.word {
 		return true
@@ -183,7 +261,7 @@ func (x *directiveState) Step(c *ragel.ActionCtx, b byte) bool {
 			return true
 		}
 		x.word = 0
-		return false
+		return x.capturingTail
 	}
 	if i-x.start <= 96 {
 		switch {
@@ -205,6 +283,16 @@ func (x *directiveState) Step(c *ragel.ActionCtx, b byte) bool {
 			x.consume(c, i)
 		case b == x.style && (b == '\'' || b == '"' || b == '\\'):
 			x.consume(c, i)
+		}
+		if x.style != 0 {
+			d := c.TrackState(x.doc).(*docContextTrackState)
+			if d.mention.end == i {
+				x.capturingTail = true
+				x.tail[0] = b
+				x.tailLen = 1
+				x.word = 0
+				return true
+			}
 		}
 	}
 	// OnEOF also visits parked machines.
@@ -445,10 +533,20 @@ func (x *directiveState) chineseStep(c *ragel.ActionCtx, i int, b byte) bool {
 		case '\'', '"', '\\':
 			if b == x.style && n == 0 {
 				x.chineseEnd(c)
+				if x.style != 0 && c.TrackState(x.doc).(*docContextTrackState).mention.end == i {
+					x.capturingTail = true
+					x.tail[0] = b
+					x.tailLen = 1
+				}
 			}
 		case '.', ',', '!', '?', ':', ';', '\n', '\r':
 			if n == 0 {
 				x.chineseEnd(c)
+				if x.style != 0 && c.TrackState(x.doc).(*docContextTrackState).mention.end == i {
+					x.capturingTail = true
+					x.tail[0] = b
+					x.tailLen = 1
+				}
 			}
 		}
 		return false
@@ -465,6 +563,11 @@ func (x *directiveState) chineseStep(c *ragel.ActionCtx, i int, b byte) bool {
 	switch string(x.token[:n]) {
 	case "。", "，", "！", "？", "；", "：":
 		x.chineseEnd(c)
+		if x.style != 0 && c.TrackState(x.doc).(*docContextTrackState).mention.end == x.word {
+			x.capturingTail = true
+			copy(x.tail[:3], x.token[:3])
+			x.tailLen = 3
+		}
 		return false
 	case "你的":
 		if s != startDirective {

@@ -395,7 +395,9 @@ func (eg *EdgeGuard) InspectPayloadAt(clientIP string, payload []byte, now time.
 	}
 
 	// ==================== Layer 3: Single-Pass Streaming + Top-N Bounded Analysis ====================
-	docRep := analyzeDocumentInternal(scanBuf, eg.cfg.Profile, false, eg.cfg.TopN)
+	docRep := documentOrUnknown(projectDocument(scanBuf, eg.cfg.Profile, documentRequest{
+		limit: eg.cfg.TopN, findings: eg.cfg.IncludeFindingsOnReport, scanTruncationOnly: true,
+	}))
 	verdict := eg.model.PredictFast2x(docRep.AggregatedVec)
 
 	if docRep.HighDensityBomb {
@@ -493,8 +495,7 @@ func (eg *EdgeGuard) InspectPayloadAt(clientIP string, payload []byte, now time.
 	if shouldReport {
 		eg.reports.Add(1)
 		if eg.cfg.IncludeFindingsOnReport && verdict.IsAttack {
-			fullRep := analyzeDocumentInternal(scanBuf, eg.cfg.Profile, true, eg.cfg.TopN)
-			findings = fullRep.Findings
+			findings = docRep.Findings
 		}
 	}
 

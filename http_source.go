@@ -56,7 +56,8 @@ type HTTPSourceMap struct {
 	ChunkMapLimited bool
 }
 
-const maxHTTPChunkSpans = 256
+// MaxHTTPChunkSpans bounds the retained entity-to-wire chunk map.
+const MaxHTTPChunkSpans = 256
 
 // The entity is borrowed only while the batch is being visited.
 type httpBodySource struct {
@@ -68,7 +69,7 @@ func (t *httpBodySource) chunk(wire, transfer, n int) {
 	if n <= 0 {
 		return
 	}
-	if len(t.Chunks) == maxHTTPChunkSpans {
+	if len(t.Chunks) == MaxHTTPChunkSpans {
 		t.ChunkMapLimited = true
 		return
 	}

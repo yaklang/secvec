@@ -7,6 +7,29 @@ on:
     branches: [ main ]
 
 jobs:
+  arch-gate:
+    name: Architecture Health Gate (Fast-Fail)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.x"
+          cache: true
+
+      - name: Run SecVec Architecture Health Gate (minirehs_regions)
+        env:
+          CGO_ENABLED: "0"
+        run: go test -v -count=1 -tags minirehs_regions -run '^Test(ArchGate|ZeroImperativeStringRescans|CompiledFieldPlansDoNotRescan|RetiredFieldSource|LiteralQueryOwnership)$' . ./secvec_tests
+
+      - name: Run SecVec Architecture Health Gate (default build)
+        env:
+          CGO_ENABLED: "0"
+        run: go test -v -count=1 -run '^TestArchGate$' ./secvec_tests
+
   test-and-bench:
     name: CGO Test (-race), Wild Holdout & 64KB Anti-DDoS Bench
     runs-on: ubuntu-latest
@@ -67,13 +90,13 @@ jobs:
       - name: Run C99 Kernel & Model Loader under Clang ASan (-asan)
         env:
           CC: clang
-        run: go test -asan -count=1 -run "TestCFastPureGoParity|TestVerifiedAllowlistVetoAndAntiSmuggling|TestHTTPDeepWaterDeobfuscation|TestDecodeModelCorruptedInputsRejected" .
+        run: go test -asan -count=1 -run "TestCFastPureGoParity|TestVerifiedAllowlistVetoAndAntiSmuggling|TestHTTPDeepWaterDeobfuscation|TestDecodeModelCorruptedInputsRejected" ./secvec_tests
 
       - name: Run Go Native Fuzz Smoke Targets
         run: |
           for target in FuzzEmbedPayload2x FuzzDissectHTTP FuzzAnalyzeDocumentTopN FuzzDecodeModel; do
             echo "=== Fuzzing ${target} ==="
-            go test -run=^$ -fuzz="^${target}$" -fuzztime=4s .
+            go test -run=^$ -fuzz="^${target}$" -fuzztime=4s ./secvec_tests
           done
 
   http-inline:
@@ -92,4 +115,4 @@ jobs:
       - name: Verify HTTP worker reuse under the race detector
         run: CGO_ENABLED=1 go test -race -tags minirehs_regions -count=1 -run 'HTTP|Review' ./...
       - name: Measure serial request and byte throughput
-        run: go test -tags minirehs_regions -run '^$' -bench '^BenchmarkHTTPInline$' -benchtime=500ms -benchmem -cpu 1 .
+        run: go test -tags minirehs_regions -run '^$' -bench '^BenchmarkHTTPInline$' -benchtime=500ms -benchmem -cpu 1 ./secvec_tests

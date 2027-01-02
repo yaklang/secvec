@@ -1,67 +1,15 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+)
 
 // Single-pass bounded recognizers for JSON parser-differential anomalies:
 // excessive nesting, oversized keys, cyclic Schema bombs, non-RFC 8259 numbers,
 // privilege-scoped JSON5 comments/trailing-commas/single-quotes, control-byte
 // key/privilege collisions, and bracket-mismatch differentials.
 // Must remain free of bytes imports and imperative strings rescans.
-
-func jsonLargeStructuralProof(b []byte) scalarProof {
-	return jsonLargeStructuralProofMasked(b, nil)
-}
-
-func jsonLargeStructuralProofMasked(b []byte, m *[4]uint64) scalarProof {
-	return jsonLargeStructuralProofCore(b, m, true)
-}
-
-func jsonLargeStructuralProofCore(b []byte, m *[4]uint64, schemaPossible bool) scalarProof {
-	b = trimScalar(b)
-	if len(b) < 32 || len(b) > 16384 || b[0] != '{' && b[0] != '[' {
-		return scalarProof{}
-	}
-	return (*quoteIndex)(nil).scan(b, true, true, schemaPossible, m)
-}
-
-func largeEncodedJSONStructuralProof(raw []byte, isURL bool) scalarProof {
-	return largeEncodedJSONStructuralProofWithScratch(raw, isURL, nil)
-}
-
-func largeEncodedJSONStructuralProofWithScratch(raw []byte, isURL bool, sc *ragel.Scratch) scalarProof {
-	return (*fieldProjections)(nil).largeJSONProof(raw, isURL, sc)
-}
-
-func (views *fieldProjections) largeJSONProof(raw []byte, isURL bool, sc *ragel.Scratch) scalarProof {
-	if len(raw) <= 64 || len(raw) > 24576 {
-		return scalarProof{}
-	}
-	if isURL && sc != nil {
-		st := &sc.Stats
-		if st.SingleLayerURL && st.BytesTotal == len(raw) && st.NormLen >= 32 && st.NullBytes == 0 &&
-			(!maskHas(&st.RawByteMask, '+') || st.QueryPlusDecoded) {
-			return jsonLargeStructuralProofMasked(sc.NormBytes(), &st.NormByteMask)
-		}
-	}
-	var buf [16384]byte
-	var dec []byte
-	var ok bool
-	if isURL {
-		if !(sliceHasPrefixASCII(raw, "%7b") || sliceHasPrefixASCII(raw, "%5b") || raw[0] == '{' || raw[0] == '[') {
-			return scalarProof{}
-		}
-		dec, ok = singlePercentDecodeUTF8(raw, true, buf[:0])
-	} else {
-		if raw[0] != '{' && raw[0] != '[' {
-			return scalarProof{}
-		}
-		dec, ok = views.json(raw, buf[:0], false)
-	}
-	if !ok || len(dec) < 32 {
-		return scalarProof{}
-	}
-	return jsonLargeStructuralProof(dec)
-}
 
 func jsonMayHaveCtrl(m *[4]uint64) bool {
 	const badCtrl0 = (uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
@@ -105,9 +53,20 @@ func jsonParserDifferential(b []byte, allowInner bool) scalarProof {
 	return jsonParserDifferentialMasked(b, allowInner, nil)
 }
 
-func jsonParserDifferentialMasked(b []byte, allowInner bool, m *[4]uint64) scalarProof {
-	_ = allowInner
-	b = trimScalar(b)
+func jsonParserDifferentialMasked(b []byte, _ bool, m *[4]uint64) scalarProof {
+	return jsonParserDifferentialIndexed(b, m, nil)
+}
+
+// quotes, when present, must be the local index built on this exact
+// trimmed field, never a parent, decoded sibling or different view.
+func jsonParserDifferentialIndexed(b []byte, m *[4]uint64, quotes *quoteIndex) scalarProof {
+	return jsonFieldDifferential(b, m, nil, quotes)
+}
+
+// A non-nil observation is conclusive even when no delimiter was found.
+// Keep all flags, ordering and length checks in this one dispatch.
+func jsonFieldDifferential(raw []byte, m *[4]uint64, known *jsonFieldObservation, quotes *quoteIndex) scalarProof {
+	b := trimScalar(raw)
 	if len(b) < 7 || len(b) > 1024 {
 		return scalarProof{}
 	}
@@ -131,38 +90,67 @@ func jsonParserDifferentialMasked(b []byte, allowInner bool, m *[4]uint64) scala
 			return p
 		}
 	}
-	if len(b) <= 512 {
-		if m == nil || jsonMayHaveCtrlOrNonStdNum(m) {
-			if p := jsonControlOrNumberDifferentialMasked(b, m == nil || jsonMayHaveCtrl(m)); p.family != "" {
-				return p
-			}
+	if len(b) > 512 {
+		return scalarProof{}
+	}
+	checkScalars := m == nil || jsonMayHaveCtrlOrNonStdNum(m)
+	checkLayout := m == nil || jsonMayHaveActionableKey(m)
+	checkClose := len(b) >= 10 && len(b) <= 320 && b[1] == '"'
+	if !checkScalars && !checkLayout {
+		if !checkClose {
+			return scalarProof{}
 		}
-		if m == nil || jsonMayHaveActionableKey(m) {
-			if p := jsonCommentOrTrailingDifferential(b); p.family != "" {
-				return p
-			}
+		// With no array delimiters the only possible mismatch is an
+		// extra close. Look for a first brace only when this can avoid
+		// opening a cursor. A shared observation or index is cheaper.
+		if known == nil && (quotes == nil || !quotes.ready) && !maskHas(m, '[') && !maskHas(m, ']') && findByte(b, '}') == len(b)-1 {
+			return scalarProof{}
 		}
 	}
-	// Mismatched closing delimiter differential: e.g. {"a":[1,2}]}
-	if len(b) <= 320 && len(b) >= 10 && b[1] == '"' &&
-		(m == nil || maskHas(m, '[') || maskHas(m, ']') || findByte(b, '}') != len(b)-1) &&
-		hasMismatchedJSONClose(b) {
+	end := cap(raw) - cap(b) + len(b)
+	if known == nil {
+		if len(raw) != len(b) || quotes != nil && !quotes.ready {
+			quotes = nil
+		}
+		local := jsonFieldRequest{mask: m, close: checkClose, scalars: checkScalars, layout: checkLayout, quotes: quotes}.read(b)
+		known = &local
+		end = len(b)
+	}
+	if checkScalars {
+		if p := known.scalar; p.family != "" {
+			return p
+		}
+	}
+	if checkLayout {
+		if p := known.layoutProof(b); p.family != "" {
+			return p
+		}
+	}
+	if checkClose && jsonMismatchedClose(*known, end) {
 		return scalarProof{ClassJSONParser, "mismatched_delimiter"}
 	}
 	return scalarProof{}
 }
 
-func hasJSONActionableKey(b []byte) bool {
-	for _, k := range [...]string{`"cmd"`, `"command"`, `"exec"`, `"admin":true`, `"admin": true`, `"is_admin":true`, `"is_admin": true`, `"role":"admin"`, `"role": "admin"`, `"role":"root"`} {
-		if containsFoldSlice(b, k) {
-			return true
-		}
+var jsonActionableTerms = func() *ragel.LiteralMask {
+	keys := []string{`"cmd"`, `"command"`, `"exec"`, `"admin":true`, `"admin": true`, `"is_admin":true`, `"is_admin": true`, `"role":"admin"`, `"role": "admin"`, `"role":"root"`}
+	decl := make([]ragel.LiteralBit, len(keys))
+	for i, k := range keys {
+		decl[i] = ragel.LiteralBit{Text: k}
 	}
-	return false
+	p, err := ragel.CompileLiteralMask(decl)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
+func hasJSONActionableKey(b []byte) bool {
+	return jsonActionableTerms.ContainsAny(b)
 }
 
 func json5SingleQuotedProof(b []byte) scalarProof {
-	if len(b) > 256 || b[len(b)-1] != '}' || findByte(b, '\'') < 0 {
+	if len(b) > 256 || b[len(b)-1] != '}' {
 		return scalarProof{}
 	}
 	p := trimScalar(b[1 : len(b)-1])
@@ -198,10 +186,10 @@ func json5SingleQuotedProof(b []byte) scalarProof {
 	}
 	inner := val[1 : 1+end]
 	role := argumentMember(key)
-	if (role == cmdMember || role == commandMember) && commandMemberValue(inner, true, false) {
+	if (role == vecplan.MemberCmd || role == vecplan.MemberCommand) && commandMemberValue(inner, true, false) {
 		return scalarProof{ClassJSONParser, "json5_single_quoted"}
 	}
-	if role == accessRoleMember && privilegedMember(role, inner) {
+	if role == vecplan.MemberAccessRole && privilegedMember(role, inner) {
 		return scalarProof{ClassJSONParser, "json5_single_quoted"}
 	}
 	if internalEndpoint(inner, fetchDestination) {
@@ -210,353 +198,18 @@ func json5SingleQuotedProof(b []byte) scalarProof {
 	return scalarProof{}
 }
 
-func isScopedJSONControlMember(role memberRole) bool {
+func isScopedJSONControlMember(role vecplan.MemberRole) bool {
 	switch role {
-	case accessRoleMember, adminMember, isAdminMember, actionMember, userMember, userNameMember,
-		scopeMember, methodOverrideMember, cmdMember, commandMember:
+	case vecplan.MemberAccessRole, vecplan.MemberAdmin, vecplan.MemberIsAdmin, vecplan.MemberAction, vecplan.MemberUser, vecplan.MemberUserName,
+		vecplan.MemberScope, vecplan.MemberMethodOverride, vecplan.MemberCmd, vecplan.MemberCommand:
 		return true
 	}
 	return false
 }
 
-func jsonControlOrNumberDifferential(b []byte) scalarProof {
-	return jsonControlOrNumberDifferentialMasked(b, true)
-}
-
-func jsonControlOrNumberDifferentialMasked(b []byte, checkCtrl bool) scalarProof {
-	expectKey := true
-	afterColon := false
-	var curRole memberRole
-	for i := 1; i < len(b); i++ {
-		c := b[i]
-		switch c {
-		case ' ', '\t', '\r', '\n':
-			continue
-		case '{':
-			expectKey, afterColon = true, false
-		case '[':
-			expectKey, afterColon = false, false
-		case ',', '}':
-			expectKey, afterColon, curRole = c == ',' || c == '{', false, otherMember
-		case ']':
-			expectKey, afterColon = false, false
-		case ':':
-			expectKey, afterColon = false, true
-		case '"':
-			hasBadCtrl := false
-			j := i + 1
-			for j < len(b) {
-				ch := b[j]
-				if checkCtrl && ch < 0x20 && ch != '\t' && ch != '\r' && ch != '\n' {
-					hasBadCtrl = true
-				}
-				if ch == '\\' && j+1 < len(b) {
-					if checkCtrl && b[j+1] == 'u' && j+5 < len(b) {
-						esc := b[j+2 : j+6]
-						if eqFoldASCII(esc, "0000") || eqFoldASCII(esc, "0001") || eqFoldASCII(esc, "2028") || eqFoldASCII(esc, "2029") {
-							hasBadCtrl = true
-						}
-					}
-					j += 2
-					continue
-				}
-				if ch == '"' {
-					break
-				}
-				j++
-			}
-			if j >= len(b) {
-				return scalarProof{}
-			}
-			if expectKey {
-				if hasBadCtrl {
-					return scalarProof{ClassJSONParser, "control_in_key"}
-				}
-				if checkCtrl {
-					curRole = argumentMember(b[i+1 : j])
-				}
-				expectKey = false
-			} else if afterColon {
-				if hasBadCtrl && isScopedJSONControlMember(curRole) {
-					return scalarProof{ClassJSONParser, "control_in_privileged_value"}
-				}
-				afterColon = false
-			}
-			i = j
-		default:
-			if afterColon {
-				start := i
-				for i < len(b) && b[i] != ',' && b[i] != '}' && b[i] != ']' && !trimWSLUT[b[i]] {
-					i++
-				}
-				tok := b[start:i]
-				if isNonStandardJSONNumber(tok) {
-					return scalarProof{ClassJSONParser, "nonstandard_number"}
-				}
-				afterColon = false
-				i--
-			}
-		}
-	}
-	return scalarProof{}
-}
-
-func isNonStandardJSONNumber(tok []byte) bool {
-	if len(tok) == 0 {
-		return false
-	}
-	if string(tok) == "NaN" || string(tok) == "Infinity" || string(tok) == "-Infinity" || string(tok) == "+Infinity" {
-		return true
-	}
-	if len(tok) >= 3 && tok[0] == '0' && (tok[1] == 'x' || tok[1] == 'X') && isHexSlice(tok[2:]) {
-		return true
-	}
-	if len(tok) >= 2 && tok[0] == '+' && jsonDigit(tok[1]) {
-		return true
-	}
-	// Float overflow exponent >= e309 (e.g. 1e999, 1e309, 1e1000)
-	for i := 1; i+1 < len(tok); i++ {
-		if (tok[i] == 'e' || tok[i] == 'E') && jsonDigit(tok[0]) {
-			exp := tok[i+1:]
-			if len(exp) > 0 && (exp[0] == '+' || exp[0] == '-') {
-				exp = exp[1:]
-			}
-			if len(exp) >= 3 && decimalWord(exp) {
-				for len(exp) > 1 && exp[0] == '0' {
-					exp = exp[1:]
-				}
-				if string(exp) == "1000" {
-					return true
-				}
-				if len(exp) == 3 {
-					val := int(exp[0]-'0')*100 + int(exp[1]-'0')*10 + int(exp[2]-'0')
-					if val >= 309 {
-						return true
-					}
-				}
-			}
-			break
-		}
-	}
-	return false
-}
-
-func jsonCommentOrTrailingDifferential(b []byte) scalarProof {
-	// First establish a structural discrepancy. Ordinary single-root
-	// objects never need the independent key proof.
-	inStr := false
-	depth := 0
-	closedAt := -1
-	sawComment, sawTrailingComma := false, false
-	var lastNonWS byte
-	for i := 0; i < len(b); i++ {
-		c := b[i]
-		if inStr {
-			if c == '\\' {
-				i++
-				continue
-			}
-			if c == '"' {
-				inStr = false
-				lastNonWS = '"'
-			}
-			continue
-		}
-		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
-			continue
-		}
-		if c == '/' && i+1 < len(b) {
-			if b[i+1] == '/' {
-				sawComment = true
-				for i < len(b) && b[i] != '\n' {
-					i++
-				}
-				continue
-			}
-			if b[i+1] == '*' {
-				sawComment = true
-				i += 2
-				for i+1 < len(b) && !(b[i] == '*' && b[i+1] == '/') {
-					i++
-				}
-				i++
-				continue
-			}
-		}
-		if closedAt >= 0 {
-			// Non-comment tokens after root object closed (trailing garbage or 2nd NDJSON object)
-			if hasJSONActionableKey(b) {
-				return scalarProof{ClassJSONParser, "trailing_json_differential"}
-			}
-			return scalarProof{}
-		}
-		switch c {
-		case '"':
-			inStr = true
-		case '{', '[':
-			depth++
-		case '}', ']':
-			if lastNonWS == ',' {
-				sawTrailingComma = true
-			}
-			depth--
-			if depth == 0 {
-				closedAt = i
-			}
-		}
-		lastNonWS = c
-	}
-	if closedAt >= 0 && (sawComment || sawTrailingComma) && hasJSONActionableKey(b) {
-		return scalarProof{ClassJSONParser, "json5_comment_or_comma"}
-	}
-	return scalarProof{}
-}
-
-func hasMismatchedJSONClose(b []byte) bool {
-	var stack [32]byte
-	var state ragel.JSONState
-	depth := 0
-	for i := 0; i < len(b); {
-		c := b[i]
-		switch c {
-		case ' ', '\t', '\r', '\n':
-			i++
-		case '{', '[':
-			if depth+1 >= len(stack) || !state.Value(c) {
-				return false
-			}
-			stack[depth] = c
-			depth++
-			i++
-		case '}', ']':
-			if depth == 0 {
-				return c == '}' || c == ']'
-			}
-			open := stack[depth-1]
-			if (c == '}' && open != '{') || (c == ']' && open != '[') {
-				return i >= len(b)-3
-			}
-			if !state.Close(c) {
-				return false
-			}
-			depth--
-			i++
-		case ',':
-			if depth == 0 || !state.Comma(depth, stack[depth-1] == '[') {
-				return false
-			}
-			i++
-		case ':':
-			if !state.Colon() {
-				return false
-			}
-			i++
-		case '"':
-			_, end := readJSONStringBytes(b, i)
-			if end <= i+1 || b[end-1] != '"' {
-				return false
-			}
-			if state.WantsKey() {
-				if !state.Key() {
-					return false
-				}
-			} else if !state.Value('v') {
-				return false
-			}
-			i = end
-		default:
-			start := i
-			for i < len(b) && b[i] != ',' && b[i] != '}' && b[i] != ']' && !trimWSLUT[b[i]] {
-				i++
-			}
-			if i == start || !isValidJSONPrimitiveLiteral(b[start:i]) || !state.Value('v') {
-				return false
-			}
-		}
-	}
-	return false
-}
-
-func hasDuplicateTypedJSONKey(b []byte) bool {
-	b = trimScalar(b)
-	if len(b) < 10 || b[0] != '{' || b[len(b)-1] != '}' {
-		return false
-	}
-	type kvEntry struct {
-		key []byte
-		val []byte
-	}
-	var seen [16]kvEntry
-	nSeen := 0
-	i := 1
-	endObj := len(b) - 1
-	for i < endObj {
-		for i < endObj && (trimWSLUT[b[i]] || b[i] == ',') {
-			i++
-		}
-		if i >= endObj || b[i] != '"' {
-			return false
-		}
-		key, kEnd := readJSONStringBytes(b, i)
-		if kEnd <= i+1 || b[kEnd-1] != '"' {
-			return false
-		}
-		i = kEnd
-		for i < endObj && trimWSLUT[b[i]] {
-			i++
-		}
-		if i >= endObj || b[i] != ':' {
-			return false
-		}
-		i++
-		for i < endObj && trimWSLUT[b[i]] {
-			i++
-		}
-		if i >= endObj {
-			return false
-		}
-		vStart := i
-		if b[i] == '"' {
-			_, vEnd := readJSONStringBytes(b, i)
-			if vEnd <= i+1 || b[vEnd-1] != '"' {
-				return false
-			}
-			i = vEnd
-		} else {
-			depth := 0
-			for i < endObj {
-				c := b[i]
-				if c == '"' {
-					_, sEnd := readJSONStringBytes(b, i)
-					if sEnd <= i+1 {
-						return false
-					}
-					i = sEnd
-					continue
-				}
-				if c == '{' || c == '[' {
-					depth++
-				} else if c == '}' || c == ']' {
-					if depth == 0 {
-						break
-					}
-					depth--
-				} else if c == ',' && depth == 0 {
-					break
-				}
-				i++
-			}
-		}
-		val := trimScalar(b[vStart:i])
-		for s := 0; s < nSeen; s++ {
-			if string(seen[s].key) == string(key) && string(seen[s].val) != string(val) {
-				return true
-			}
-		}
-		if nSeen < len(seen) {
-			seen[nSeen] = kvEntry{key: key, val: val}
-			nSeen++
-		}
-	}
-	return false
+// The original exponent window applies only to digit-leading atoms.
+// The exponent sign and fractional scale do not alter this check.
+func jsonNumberDifferential(v ragel.JSONNumberForm) bool {
+	return v.NonFinite || v.Hexadecimal || v.PlusDigit ||
+		!v.Negative && !v.ExponentOverflow && v.Exponent >= 309 && v.Exponent <= 1000
 }

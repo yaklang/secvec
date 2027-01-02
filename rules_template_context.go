@@ -17,7 +17,7 @@ const (
 func (m *docContextModule) displayExpressions(b *ragel.Builder) {
 	foreign := b.Flag("foreign_display")
 	m.spec.flags.foreignDisplay = foreign
-	b.RuleFlag(foreign, ciLitGroupNoGate(b, "{{{", "}}}", "{%", "${", "#{", "*{", "{$", "<%", "<#", "@("))
+	b.RuleFlag(foreign, ciLitGroup(b, "{{{", "}}}", "{%", "${", "#{", "*{", "{$", "<%", "<#", "@("))
 	balance := b.Slot("display_balance")
 	m.spec.slots.displayBalance = balance
 	b.RuleCount(balance, 1, b.Lit("}}"))
@@ -45,20 +45,6 @@ func (m *docContextModule) displayExpressions(b *ragel.Builder) {
 		}
 		c.SetReg(result, displayInvalid)
 		if c.PrevByte() == '{' || c.PrevByte() == '$' {
-			c.SetFlag(poison)
-			return
-		}
-		rem := c.TrackBytes()[c.MatchEnd():]
-		d := displayExpression{result: result, sized: icon, poison: poison, previous: previous}
-		for i := 0; i < len(rem); i++ {
-			if !d.Step(c, rem[i]) {
-				if c.Reg(result) < 0 {
-					c.SetFlag(poison)
-				}
-				return
-			}
-		}
-		if c.Track() != ragel.TrackDecoded {
 			c.SetFlag(poison)
 			return
 		}
@@ -101,9 +87,23 @@ func (d *displayExpression) Reset() {
 	d.phase, d.n, d.keyLen, d.previous, d.separator, d.escaped = displayStart, 0, 0, 0, false, false
 	d.icon, d.size = false, 0
 }
-func (d *displayExpression) OnEOF(*ragel.ActionCtx) {}
+func (d *displayExpression) OnEOF(c *ragel.ActionCtx) {
+	if c.Reg(d.result) < 0 {
+		c.SetFlag(d.poison)
+	}
+}
 
 func (d *displayExpression) Step(c *ragel.ActionCtx, b byte) bool {
+	if d.stepByte(c, b) {
+		return true
+	}
+	if c.Reg(d.result) < 0 {
+		c.SetFlag(d.poison)
+	}
+	return false
+}
+
+func (d *displayExpression) stepByte(c *ragel.ActionCtx, b byte) bool {
 	space := b == ' ' || b == '\t'
 	switch d.phase {
 	case displayStart:
@@ -266,58 +266,73 @@ func displayProperty(s []byte) bool {
 	return false
 }
 
-func displayField(e *payloadRulesEngine, sc *ragel.Scratch, jsonString bool) bool {
+// Raw and normalized tracks share a single proof. A failed raw
+// expression cannot be repaired by a different track.
+type displayIDs struct {
+	f   *payloadFlagIDs
+	id  *payloadChainIDs
+	reg *payloadRegIDs
+	sl  *payloadSlotIDs
+}
+
+func (e *payloadRulesEngine) displayIDs() displayIDs {
+	return displayIDs{&e.flags, &e.ids, &e.regs, &e.slots}
+}
+
+func (d displayIDs) field(st *ragel.StreamStats, acts ragel.ActionFacts, jsonString bool, rawVector func() ContentVector) bool {
+
 	tr := ragel.TrackRaw
-	if sc.Stats.HasDecoded {
-		// An invalid raw expression cannot be repaired by a different track.
-		if sc.TrackReg(tr, e.regs.displayExpression) < 0 || sc.TrackHasFlag(tr, e.flags.foreignDisplay) {
+	if st.HasDecoded {
+		if acts.Register(tr, d.reg.displayExpression) < 0 || acts.Flag(tr, d.f.foreignDisplay) {
 			return false
 		}
 		tr = ragel.TrackDecoded
 	}
-	if !jsonString && sc.TrackReg(tr, e.regs.displayExpression) != displayLiteral {
+	if !jsonString && acts.Register(tr, d.reg.displayExpression) != displayLiteral {
 		return false
 	}
-	return verifiedDisplay(e, sc, tr) && corroborateIcon(e, sc, tr)
+	if !d.verified(acts, tr) {
+		return false
+	}
+	return d.icon(st, acts, tr, rawVector)
 }
 
-// A size introduces a multi-argument helper. In addition to the closed
-// grammar require the content model to recognize a template on the same
-// lane. An encoded field must be classified by its decoded statistics.
-// The model cannot authorize an expression the grammar rejected.
-func corroborateIcon(e *payloadRulesEngine, sc *ragel.Scratch, tr ragel.TrackKind) bool {
-	if !sc.TrackHasFlag(tr, e.flags.sizedIcon) {
+func (d displayIDs) icon(st *ragel.StreamStats, acts ragel.ActionFacts, tr ragel.TrackKind, rawVector func() ContentVector) bool {
+	// A size introduces a multi-argument helper. Only the same track can
+	// corroborate the production. A model cannot repair failed grammar.
+
+	if !acts.Flag(tr, d.f.sizedIcon) {
 		return true
 	}
-	st := &sc.Stats
-	if st.BytesTotal > 4096 || st.HasFences || sc.TrackChainHits(tr, e.ids.xssEventAttr) != 0 {
+	if st.BytesTotal > 4096 || st.HasFences || acts.Chain(tr, d.id.xssEventAttr).Hits != 0 {
 		return false
 	}
 	if tr == ragel.TrackDecoded {
 		if !st.HasDecoded || st.NormLen == 0 {
 			return false
 		}
-		v := projectNormalized(e, sc)
+		var lex [16]float32
+		contentLexical(&lex, d.sl, d.f, acts, tr)
+		v := projectNormalizedCounts(st, &lex)
 		p, err := v.Scores()
 		return err == nil && p[ContentTemplate] >= .9
 	}
-	v := projectContent(e, sc, summaryDecodeBytes)
+	v := rawVector()
 	p, err := v.ScoresAt(ContentV2)
 	return err == nil && p[ContentTemplate] >= .9
 }
 
-func verifiedDisplay(e *payloadRulesEngine, sc *ragel.Scratch, tr ragel.TrackKind) bool {
-	f, id := &e.flags, &e.ids
-	if sc.TrackReg(tr, e.regs.displayExpression) < displayLiteral || sc.TrackHasFlag(tr, f.foreignDisplay) ||
-		sc.TrackUnfencedHits(tr, id.sstiExprGadget) == 0 || sc.TrackChainHits(tr, id.sstiReflect) != 0 ||
-		sc.TrackHasFlag(tr, f.sstiDoubleBraceGadget) || sc.TrackHasFlag(tr, f.unclosedDoubleBrace) || sc.TrackHasFlag(tr, f.tmplAngleDelims) ||
-		sc.TrackSlot(tr, e.slots.displayBalance) != 0 || sc.TrackSlot(tr, e.slots.arithProbeScore) != 0 {
+// Preserve witnesses in the rest of the field even when genre
+// attenuation has reduced them below a pooled cue threshold.
+func (d displayIDs) verified(acts ragel.ActionFacts, tr ragel.TrackKind) bool {
+	f, id := d.f, d.id
+	if acts.Register(tr, d.reg.displayExpression) < displayLiteral || acts.Flag(tr, f.foreignDisplay) ||
+		acts.Chain(tr, id.sstiExprGadget).Unfenced == 0 || acts.Chain(tr, id.sstiReflect).Hits != 0 ||
+		acts.Flag(tr, f.sstiDoubleBraceGadget) || acts.Flag(tr, f.unclosedDoubleBrace) || acts.Flag(tr, f.tmplAngleDelims) ||
+		acts.Slot(tr, d.sl.displayBalance) != 0 || acts.Slot(tr, d.sl.arithProbeScore) != 0 {
 		return false
 	}
-	// The display production proves only the expressions. Markup in
-	// the rest of the field can be attenuated by a document feature.
-	// Preserve these witnesses even below the pooled cue threshold.
-	return !sc.TrackHasFlag(tr, f.hardXSS) && !sc.TrackHasFlag(tr, f.xxeActive) &&
-		sc.TrackChainHits(tr, id.xssDangerTagSink) == 0 && sc.TrackChainHits(tr, id.xssScriptOpen) == 0 &&
-		sc.TrackChainHits(tr, id.xssDirectCall) == 0 && sc.TrackChainHits(tr, id.xssPseudoProto) == 0
+	return !acts.Flag(tr, f.hardXSS) && !acts.Flag(tr, f.xxeActive) &&
+		acts.Chain(tr, id.xssDangerTagSink).Hits == 0 && acts.Chain(tr, id.xssScriptOpen).Hits == 0 &&
+		acts.Chain(tr, id.xssDirectCall).Hits == 0 && acts.Chain(tr, id.xssPseudoProto).Hits == 0
 }

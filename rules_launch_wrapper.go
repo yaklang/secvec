@@ -1,5 +1,9 @@
 package secvec
 
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
 // Consume one option value in the current command. A quoted option
 // owns its spaces. An unterminated option cannot absorb the next word.
 func optionValue(b []byte) (value, rest []byte) {
@@ -21,18 +25,18 @@ func executionOption(b []byte) bool {
 	case operandStarts(first, "-o"):
 		if (string(first) == "-oX" || string(first) == "-oN" || string(first) == "-oG") && len(rest) > 0 {
 			file, target := programWord(rest)
-			if stagedFile(file) && unbrokenTransfer(target) && (sliceHasPrefixASCII(target, "http://") || sliceHasPrefixASCII(target, "https://")) {
+			if fieldplan.TokenUnit(file).HasAny(fieldplan.UnitStage) && unbrokenTransfer(target) && (sliceHasPrefixASCII(target, "http://") || sliceHasPrefixASCII(target, "https://")) {
 				return true
 			}
 		}
 		return proxyOption(b, false)
 	case eqFoldASCII(first, "-tt") || string(first) == "--unzip-command":
 		op, file := optionValue(rest)
-		return fileType(file, ".zip") && (nativeName(file) || commandFile(file)) && optionOperation(op)
+		return fileType(file, ".zip") && (fieldplan.TokenUnit(file).HasAny(fieldplan.UnitNativeName | fieldplan.UnitFile)) && optionOperation(op)
 	case string(first) == "-c":
 		if len(rest) >= 4 && (rest[0] == '"' || rest[0] == '\'') {
 			op, after := optionValue(rest)
-			if len(after) == 0 && len(op) >= 2 && shellOperation(trimScalar(op)) {
+			if len(after) == 0 && len(op) >= 2 && fieldplan.TokenUnit(trimScalar(op)).HasAny(fieldplan.UnitOperation) {
 				return true
 			}
 		}
@@ -46,7 +50,7 @@ func executionOption(b []byte) bool {
 			len(target) > 0 && unbrokenTransfer(target) && (sliceHasPrefixASCII(target, "ssh://") && len(target) > 6 ||
 			browserAuthority(target) || remoteFile(target, ".git"))
 	case operandStarts(first, "--checkpoint="):
-		if !decimalWord(first[len("--checkpoint="):]) {
+		if !fieldplan.TokenUnit(first[len("--checkpoint="):]).HasAny(fieldplan.UnitDecimal) {
 			return false
 		}
 		b = rest
@@ -57,14 +61,14 @@ func executionOption(b []byte) bool {
 	}
 	op, arg := optionValue(b[len(checkpoint):])
 	if optionOperation(op) {
-		return len(arg) == 0 || nativeName(arg)
+		return len(arg) == 0 || fieldplan.TokenUnit(arg).HasAny(fieldplan.UnitNativeName)
 	}
-	return launchExecutable(op) == "shell" && (completeLaunchBytes(b[len(checkpoint):]) ||
-		fileType(arg, ".sh") && (nativeName(arg) || commandFile(arg)))
+	return fieldplan.ProgramClass(op) == "shell" && (completeLaunchBytes(b[len(checkpoint):]) ||
+		fileType(arg, ".sh") && (fieldplan.TokenUnit(arg).HasAny(fieldplan.UnitNativeName|fieldplan.UnitFile)))
 }
 
 func optionOperation(op []byte) bool {
-	return shellOperation(op) || stagedMutation(op) || completeLaunchBytes(op)
+	return fieldplan.TokenUnit(op).HasAny(fieldplan.UnitOperation) || stagedMutation(op) || completeLaunchBytes(op)
 }
 
 // Wrappers must consume their own flags and mandatory operands before
@@ -78,17 +82,17 @@ func commandWrapper(b []byte) bool {
 			return false
 		}
 		n, op := programWord(rest)
-		return decimalWord(n) && optionOperation(op)
+		return fieldplan.TokenUnit(n).HasAny(fieldplan.UnitDecimal) && optionOperation(op)
 	case "stdbuf":
 		return len(arg) == 3 && arg[0] == '-' && (arg[1] == 'o' || arg[1] == 'i' || arg[1] == 'e') &&
 			(arg[2] == 'L' || arg[2] == '0') && optionOperation(rest)
 	case "flock":
-		return commandFile(arg) && optionOperation(rest)
+		return fieldplan.TokenUnit(arg).HasAny(fieldplan.UnitFile) && optionOperation(rest)
 	case "make":
-		return (string(arg) == "-f" || string(arg) == "--file") && stagedFile(rest)
+		return (string(arg) == "-f" || string(arg) == "--file") && fieldplan.TokenUnit(rest).HasAny(fieldplan.UnitStage)
 	case "script":
 		op, out := optionValue(rest)
-		return (string(arg) == "-c" || string(arg) == "--command") && optionOperation(op) && commandFile(out)
+		return (string(arg) == "-c" || string(arg) == "--command") && optionOperation(op) && fieldplan.TokenUnit(out).HasAny(fieldplan.UnitFile)
 	case "ssh":
 		return proxyOption(args, true)
 	case "parallel":
@@ -99,8 +103,8 @@ func commandWrapper(b []byte) bool {
 		return len(args) > 1 && args[len(args)-1] == '&' && optionOperation(trimScalar(args[:len(args)-1]))
 	}
 	key, value, assigned := takeOperand(prog, '=')
-	return assigned && (string(key) == "BASH_ENV" || string(key) == "ENV") && stagedFile(value) &&
-		launchExecutable(arg) == "shell" && completeLaunchBytes(args)
+	return assigned && (string(key) == "BASH_ENV" || string(key) == "ENV") && fieldplan.TokenUnit(value).HasAny(fieldplan.UnitStage) &&
+		fieldplan.ProgramClass(arg) == "shell" && completeLaunchBytes(args)
 }
 
 // A proxy option owns exactly one command. A full client invocation
@@ -118,12 +122,12 @@ func proxyOption(args []byte, client bool) bool {
 		return optionOperation(op)
 	}
 	if user, host, split := takeOperand(target, '@'); split {
-		if !nativeName(user) {
+		if !fieldplan.TokenUnit(user).HasAny(fieldplan.UnitNativeName) {
 			return false
 		}
 		target = host
 	}
-	if !nativeName(target) && !connectionHost(target) {
+	if !fieldplan.TokenUnit(target).HasAny(fieldplan.UnitNativeName) && !connectionHost(target) {
 		return false
 	}
 	if optionOperation(op) {
@@ -136,7 +140,7 @@ func proxyOption(args []byte, client bool) bool {
 		port, rest := programWord(rest)
 		flag, receiver := programWord(rest)
 		return connectionHost(host) && connectionPort(port) && (string(flag) == "-e" || string(flag) == "--exec") &&
-			launchExecutable(receiver) == "shell"
+			fieldplan.ProgramClass(receiver) == "shell"
 	}
 	return false
 }

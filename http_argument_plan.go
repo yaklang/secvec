@@ -4,17 +4,15 @@ import (
 	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
-// A prefix admits an optional local grammar. No prefix is a decision.
-// The HTTP framer has already accounted for '+' in query and form data.
-const maxArgumentBytes = 1024
 const maxPathArgumentBytes = 4096
 
 // The raw value retains a form '+' for evidence even though the token
 // stream sees a space. Only admit that separator when the framer converted it.
 func selectionPrefix(s string, m *httpFieldMeta) bool {
-	if len(s) < 10 || len(s) > maxArgumentBytes {
+	if len(s) < 10 || len(s) > fieldplan.MaxArgumentBytes {
 		return false
 	}
 	for _, op := range [...]string{"query", "mutation", "subscription"} {
@@ -40,16 +38,6 @@ func selectionPrefix(s string, m *httpFieldMeta) bool {
 		return false
 	}
 	return false
-}
-
-func argumentEncoding(loc ParamLocation, m *httpFieldMeta) ragel.FieldEncoding {
-	if loc == LocQuery || loc == LocBody && m.container == httpForm || loc == LocCookie && m.argument != 0 || loc == LocPath && m.argument == ragel.SyntaxSQL {
-		return ragel.FieldPercent
-	}
-	if loc == LocBody && m.container == httpJSON {
-		return ragel.FieldJSONString
-	}
-	return ragel.FieldIdentity
 }
 
 const argumentWeb = ragel.SyntaxHTML | ragel.SyntaxXML | ragel.SyntaxJavaScript | ragel.SyntaxCSS
@@ -112,7 +100,7 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 	case LocHeader, LocPath:
 		// A header is literal. A path can supply only its own declared
 		// percent interpretation. Neither inherits form '+' semantics.
-		if m.unfolded || len(b) < 32 || len(b) > maxArgumentBytes || !jsonDigit(b[0]) {
+		if m.unfolded || len(b) < 32 || len(b) > fieldplan.MaxArgumentBytes || !jsonDigit(b[0]) {
 			return 0
 		}
 		isPath := loc == LocPath
@@ -140,7 +128,7 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 	// The scanner still validates and consumes the complete field layer.
 	c := b[0]
 	tail := b[1:]
-	if len(b) > maxArgumentBytes {
+	if len(b) > fieldplan.MaxArgumentBytes {
 		// Only a dot segment with its own separator can use the extended
 		// token budget. The tail is resolved in the original pass.
 		if c != '.' && !(c == '%' && httpHasPrefixFold(b, "%2e")) {
@@ -169,7 +157,7 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		c = byte(h<<4 | l)
 		tail = b[3:]
 	}
-	if len(b) > maxArgumentBytes {
+	if len(b) > fieldplan.MaxArgumentBytes {
 		if c != '.' {
 			return 0
 		}
@@ -282,14 +270,6 @@ func elementAssignment(b []byte) bool {
 		return len(b) != 0 && (b[0] == '<' || (b[0] == '%' && httpHasPrefixFold(b, "%3c")))
 	}
 	return false
-}
-
-func repeatedObjectEnd(b []byte, sep byte) (int, bool, bool) {
-	return objectAssignments.Scan(b, sep, true)
-}
-
-func encodedObjectEnd(b []byte, sep byte) (int, bool, bool) {
-	return objectAssignments.Scan(b, sep, false)
 }
 
 func sqlEndMarker(b []byte) bool {

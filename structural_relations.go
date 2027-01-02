@@ -25,11 +25,11 @@ type SQLRelationEvidence struct {
 	RawLeft, RawOperator, RawRight, RawLink [2]uint32
 }
 
-func (p *StructureProjection) projectSQLRelations(sc *ragel.Scratch, field *ragel.FieldSyntax, src *ragel.SQLRelations) {
+func (p *StructureProjection) projectSQLRelations(facts *ragel.SyntaxFacts, field *ragel.FieldSyntax, src *ragel.SQLRelations) {
 	v := &p.SQLRelations
 	v.View = p.FieldView()
 	if v.View == StructureField {
-		src = sc.FieldSQLRelations()
+		src = facts.Field.SQL.Copy()
 		if src == nil {
 			return
 		}
@@ -58,7 +58,7 @@ func (p *StructureProjection) projectSQLRelations(sc *ragel.Scratch, field *rage
 		}
 	}
 	raw := func(from, to uint32) [2]uint32 {
-		a, b := syntaxSource(sc, field, v.View, from, to)
+		a, b := syntaxSource(facts, field, v.View, from, to)
 		return [2]uint32{a, b}
 	}
 	for _, i := range indices {

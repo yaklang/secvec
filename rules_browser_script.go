@@ -1,20 +1,66 @@
 package secvec
 
+import (
+	"strings"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
 // Compact snippets only. Retain byte ranges and matched delimiters so
 // a sink can inspect its own argument, not every source in the field.
 // Quotes are opaque tokens. A comment is a boundary, not string glue.
-type browserToken struct {
-	from, to    uint16
-	kind, match byte
-}
+type browserToken = ragel.ScriptToken
 
 const (
-	jsIdent byte = iota + 1
-	jsNumber
-	jsString
-	jsAppend
-	jsArrow
-	jsCompare
+	jsIdent   = ragel.ScriptIdentifierToken
+	jsNumber  = ragel.ScriptNumberToken
+	jsString  = ragel.ScriptQuotedToken
+	jsAppend  = ragel.ScriptAppendToken
+	jsArrow   = ragel.ScriptArrowToken
+	jsCompare = ragel.ScriptComparisonToken
+)
+const (
+	scriptCallOrEqual ragel.Class = 1 << iota
+	scriptQuoteOrMember
+)
+
+func compileBrowserPlan(component, gate bool) *ragel.ScriptPlan {
+	s := ragel.ScriptSpec{Depth: 16, Component: component}
+	if gate {
+		s.Surface['('], s.Surface['='] = scriptCallOrEqual, scriptCallOrEqual
+		for _, c := range []byte{'.', '<', '\'', '"', 0x60} {
+			s.Surface[c] = scriptQuoteOrMember
+		}
+		words := [...]string{
+			"callback", "jsonp", "constructor",
+			"const", "let", "var",
+			"javascript",
+			"spawn", "spawnsync", "execfile", "execfilesync", "subprocess", "os", "child_process",
+			"contextbridge", "window", "ipcmain", "chrome", "browser",
+			"self", "globalthis",
+			"innerhtml", "outerhtml", "srcdoc", "location",
+			"settimeout", "setinterval", "eval", "open",
+			"appendto", "prependto", "insertbefore", "insertafter", "html", "insertadjacenthtml",
+			"document", "function", "postmessage",
+			"dompurify", "caches", "localstorage", "sessionstorage", "fetch",
+		}
+		w, err := ragel.CompileASCIIClassifier([]string{"(?i:" + strings.Join(words[:], "|") + ")"}, 512)
+		if err != nil {
+			panic(err)
+		}
+		s.Words = w
+	}
+	p, err := ragel.CompileScriptPlan(s)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+var (
+	scriptExpression = compileBrowserPlan(false, true)
+	scriptLocal      = compileBrowserPlan(false, false)
+	scriptComponent  = compileBrowserPlan(true, false)
 )
 
 type browserCode struct {
@@ -25,143 +71,23 @@ type browserCode struct {
 	requireSource    bool
 }
 
+func (p *browserCode) read(plan *ragel.ScriptPlan, rawFallback bool) ragel.ScriptFacts {
+	r := plan.Start(p.t[:])
+	r.StopUnsupported = !rawFallback
+	f := r.Feed(p.b, true)
+	p.n, p.call, p.assignment = f.Count, f.Call, f.Assignment
+	return f
+}
+
 func (p *browserCode) lex() bool {
-	l := browserLexer{b: p.b, t: p.t[:]}
-	ok := l.scan(false)
-	p.n, p.call, p.assignment = l.n, l.call, l.assignment
-	return ok
-}
-
-// The ordinary expression and a component share strings, comments,
-// delimiters and operator roles. A component can also contain tag ends.
-type browserLexer struct {
-	b                []byte
-	t                []browserToken
-	n                int
-	call, assignment bool
-}
-
-func (p *browserLexer) scan(component bool) bool {
-	var stack [16]byte
-	depth := 0
-	b := p.b
-	t := p.t
-	tCap := len(t)
-	n := 0
-	call, assignment := false, false
-	for i := 0; i < len(b); {
-		a, c := i, b[i]
-		i++
-		switch {
-		case trimWSLUT[c]:
-			continue
-		case c == '/' && i < len(b) && b[i] == '*':
-			i++
-			for i+1 < len(b) && (b[i] != '*' || b[i+1] != '/') {
-				i++
-			}
-			if i+1 >= len(b) {
-				p.n, p.call, p.assignment = n, call, assignment
-				return false
-			}
-			i += 2
-			continue
-		case c == '/' && i < len(b) && b[i] == '/':
-			end := findByte(b[i+1:], '\n')
-			if end < 0 {
-				p.n, p.call, p.assignment = n, call, assignment
-				return depth == 0 && n > 0
-			}
-			i += end + 2
-			continue
-		}
-		if n == tCap {
-			p.n, p.call, p.assignment = n, call, assignment
-			return false
-		}
-		m := byte(0)
-		switch {
-		case c == '\'' || c == '"' || c == 0x60:
-			for i < len(b) && b[i] != c {
-				if b[i] == '\\' {
-					i++
-				} else if (b[i] == '\n' || b[i] == '\r') && c != 0x60 {
-					p.n, p.call, p.assignment = n, call, assignment
-					return false
-				}
-				i++
-			}
-			if i >= len(b) {
-				p.n, p.call, p.assignment = n, call, assignment
-				return false
-			}
-			i++
-			c = jsString
-		case isASCIIAlphaByte(c) || c == '_' || c == '$':
-			for i < len(b) && (sqlNameByte(b[i]) || b[i] == '$') {
-				i++
-			}
-			c = jsIdent
-		case jsonDigit(c):
-			for i < len(b) && jsonDigit(b[i]) {
-				i++
-			}
-			c = jsNumber
-		case c == '(' || c == '[' || c == '{':
-			if depth == len(stack) {
-				p.n, p.call, p.assignment = n, call, assignment
-				return false
-			}
-			stack[depth] = byte(n)
-			depth++
-		case c == ')' || c == ']' || c == '}':
-			if depth == 0 {
-				p.n, p.call, p.assignment = n, call, assignment
-				return false
-			}
-			depth--
-			m = stack[depth]
-			d := t[m].kind
-			if c == ')' && d != '(' || c == ']' && d != '[' || c == '}' && d != '{' {
-				p.n, p.call, p.assignment = n, call, assignment
-				return false
-			}
-			t[m].match = byte(n)
-		case c == '+' && i < len(b) && b[i] == '=':
-			c = jsAppend
-			i++
-		case c == '=' && i < len(b) && b[i] == '>':
-			c = jsArrow
-			i++
-		case (c == '=' || c == '!') && i < len(b) && b[i] == '=':
-			c = jsCompare
-			i++
-			if i < len(b) && b[i] == '=' {
-				i++
-			}
-		case component && c == '/' && (a > 0 && b[a-1] == '<' || i < len(b) && b[i] == '>'):
-			// Closing and self-closing tags, never a regular expression.
-		case c < 33 || c > 126 || c == '\\' || c == '/':
-			p.n, p.call, p.assignment = n, call, assignment
-			return false
-		}
-		if c == '(' {
-			call = true
-		} else if c == '=' || c == jsAppend {
-			assignment = true
-		}
-		t[n] = browserToken{uint16(a), uint16(i), c, m}
-		n++
-	}
-	p.n, p.call, p.assignment = n, call, assignment
-	return depth == 0 && n > 0
+	return p.read(scriptLocal, false).Status == 0 && p.n != 0
 }
 
 func (p *browserCode) kind(i int) byte {
 	if i < 0 || i >= p.n {
 		return 0
 	}
-	return p.t[i].kind
+	return p.t[i].Kind
 }
 
 func (p *browserCode) text(i int) []byte {
@@ -169,10 +95,10 @@ func (p *browserCode) text(i int) []byte {
 		return nil
 	}
 	t := p.t[i]
-	if t.kind == jsString {
-		return p.b[t.from+1 : t.to-1]
+	if t.Kind == jsString {
+		return p.b[t.Start+1 : t.End-1]
 	}
-	return p.b[t.from:t.to]
+	return p.b[t.Start:t.End]
 }
 
 func (p *browserCode) word(i int, w string) bool {
@@ -191,7 +117,7 @@ func (p *browserCode) end(i int) int {
 		case ';', ',', ')', '}', ']':
 			return i
 		case '(', '{', '[':
-			i = int(p.t[i].match)
+			i = int(p.t[i].Mate)
 		}
 	}
 	return i
@@ -232,7 +158,7 @@ func (p *browserCode) messageParameter() (param, from, to int) {
 		i++
 	}
 	if p.kind(i) == '{' {
-		return param, i + 1, int(p.t[i].match)
+		return param, i + 1, int(p.t[i].Mate)
 	}
 	if fn {
 		return -1, 0, 0
@@ -321,7 +247,7 @@ func (p *browserCode) flow() string {
 		if p.kind(i+1) != '(' {
 			continue
 		}
-		start, stop := i+2, int(p.t[i+1].match)
+		start, stop := i+2, int(p.t[i+1].Mate)
 		if start >= stop || stop > z {
 			continue
 		}
@@ -332,7 +258,7 @@ func (p *browserCode) flow() string {
 		case p.selectorInsertion(i, z, param):
 			return "browser_html_insertion"
 		case p.word(i, "html") && p.kind(i-1) == '.' && p.kind(i-2) == ')' && end == stop:
-			open := int(p.t[i-2].match)
+			open := int(p.t[i-2].Mate)
 			if (p.word(open-1, "$") || p.word(open-1, "jQuery")) && p.kind(open-2) != '.' && p.input(start, end, param) {
 				return "browser_html_insertion"
 			}
@@ -361,82 +287,6 @@ func (p *browserCode) flow() string {
 	return ""
 }
 
-type browserKwSlot struct {
-	w0, w1, w2 uint64
-	length     uint8
-}
-
-const browserKwTabMask = 127
-
-var (
-	browserKwLenMask [256]uint32
-	browserKwHashTab [browserKwTabMask + 1]browserKwSlot
-)
-
-func init() {
-	words := [...]string{
-		"callback", "jsonp", "constructor",
-		"const", "let", "var",
-		"javascript",
-		"spawn", "spawnsync", "execfile", "execfilesync", "subprocess", "os", "child_process",
-		"contextbridge", "window", "ipcmain", "chrome", "browser",
-		"self", "globalthis",
-		"innerhtml", "outerhtml", "srcdoc", "location",
-		"settimeout", "setinterval", "eval", "open",
-		"appendto", "prependto", "insertbefore", "insertafter", "html", "insertadjacenthtml",
-		"document", "function", "postmessage",
-		"dompurify", "caches", "localstorage", "sessionstorage", "fetch",
-	}
-	for _, w := range words {
-		n := len(w)
-		c0 := toLowerASCII(w[0])
-		bit := uint32(1) << uint(n)
-		browserKwLenMask[c0] |= bit
-		if c0 >= 'a' && c0 <= 'z' {
-			browserKwLenMask[c0-'a'+'A'] |= bit
-		}
-		w0, w1, w2, h := packFoldedKey24(w)
-		slot := (h ^ (h >> 16)) & browserKwTabMask
-		for browserKwHashTab[slot].length != 0 {
-			slot = (slot + 1) & browserKwTabMask
-		}
-		browserKwHashTab[slot] = browserKwSlot{w0: w0, w1: w1, w2: w2, length: uint8(n)}
-	}
-}
-
-func isBrowserExprKeyword(b []byte) bool {
-	n := len(b)
-	if n < 2 || n > 24 || browserKwLenMask[b[0]]&(uint32(1)<<uint(n)) == 0 {
-		return false
-	}
-	var w0, w1, w2 uint64
-	h := uint32(2166136261)
-	for i := 0; i < n; i++ {
-		c := asciiLowerLUT[b[i]]
-		h = (h ^ uint32(c)) * 16777619
-		switch {
-		case i < 8:
-			w0 |= uint64(c) << (uint(i) * 8)
-		case i < 16:
-			w1 |= uint64(c) << (uint(i-8) * 8)
-		default:
-			w2 |= uint64(c) << (uint(i-16) * 8)
-		}
-	}
-	slot := (h ^ (h >> 16)) & browserKwTabMask
-	nl := uint8(n)
-	for {
-		e := &browserKwHashTab[slot]
-		if e.length == 0 {
-			return false
-		}
-		if e.length == nl && e.w0 == w0 && e.w1 == w1 && e.w2 == w2 {
-			return true
-		}
-		slot = (slot + 1) & browserKwTabMask
-	}
-}
-
 func mayFallbackRawBrowserGadget(b []byte) bool {
 	switch b[0] | 32 {
 	case 'c':
@@ -451,112 +301,43 @@ func mayFallbackRawBrowserGadget(b []byte) bool {
 	return false
 }
 
-// browserExprPreGate rejects non-JS scalars (User-Agents, MIME headers, URLs,
-// base64, form pairs, and parenthesized prose) in two lightweight register
-// stages before zeroing the 576-byte browserCode token array.
-func browserExprPreGate(b []byte, callback, template bool) bool {
-	if template {
-		return len(b) >= 28 && (b[0]|32) == 'c' && eqFoldASCII(b[:11], "constructor")
+// A complete expression needs at least one of each punctuation role.
+// Keep independent raw evidence and the two special entry grammars live.
+func browserFieldCandidate(b []byte, m *[4]uint64) bool {
+	if b[0] == '<' {
+		return true
 	}
-	canRawFallback := !callback && mayFallbackRawBrowserGadget(b)
-	hasParenOrEq := false
-	hasDotQuoteTag := false
-	n := len(b)
-	// Stage 1: pure structural & lexical legality check (zero identifier hashing).
-	for i := 0; i < n; {
-		c := b[i]
-		i++
-		if c >= '0' && c <= 'z' {
-			if c == '=' {
-				hasParenOrEq = true
-			} else if c == '<' {
-				hasDotQuoteTag = true
-			} else if c == 0x60 {
-				hasDotQuoteTag = true
-				for i < n && b[i] != 0x60 {
-					if b[i] == '\\' {
-						i++
-					}
-					i++
-				}
-				if i >= n {
-					return canRawFallback
-				}
-				i++
-			} else if c == '\\' && !canRawFallback {
-				return false
-			}
-			continue
+	if len(b) < 9 || len(b) > 768 || m[0]&(1<<'('|1<<'='|1<<'<') == 0 {
+		return false
+	}
+	if b[0] == '?' || b[0] == '{' {
+		return true
+	}
+	if !isASCIIAlphaByte(b[0]) && b[0] != '$' && b[0] != '_' && b[0] != '(' {
+		return false
+	}
+	if m[0]&(1<<'\n'|1<<'\r') == 0 && (b[0]|32) == 'h' && (sliceHasPrefixASCII(b, "https://") || sliceHasPrefixASCII(b, "http://")) {
+		return false
+	}
+	return m[0]&(1<<'('|1<<'=') != 0 && (m[0]&(1<<'<'|1<<'.'|1<<'"'|1<<'\'') != 0 || maskHas(m, 0x60)) || mayFallbackRawBrowserGadget(b)
+}
+
+// The lexical gate and the local tree consume the same field. Surface
+// punctuation excludes quoted text and comments. The keyword trigger
+// includes those spans but cannot confer a structural role on them.
+func browserScriptCandidate(b []byte, callback bool, f ragel.ScriptFacts) bool {
+	if f.BrokenLiteral || f.Unsupported {
+		if callback || !mayFallbackRawBrowserGadget(b) {
+			return false
 		}
-		switch c {
-		case ' ', '\t', '\n', '\r', '\v', '\f':
-		case '(':
-			hasParenOrEq = true
-		case '.':
-			hasDotQuoteTag = true
-		case '\'', '"':
-			hasDotQuoteTag = true
-			for i < n && b[i] != c {
-				if b[i] == '\\' {
-					i++
-				} else if b[i] == '\n' || b[i] == '\r' {
-					return canRawFallback
-				}
-				i++
-			}
-			if i >= n {
-				return canRawFallback
-			}
-			i++
-		case '/':
-			if i < n && b[i] == '*' {
-				i++
-				for i+1 < n && (b[i] != '*' || b[i+1] != '/') {
-					i++
-				}
-				if i+1 >= n {
-					return canRawFallback
-				}
-				i += 2
-			} else if i < n && b[i] == '/' {
-				end := findByte(b[i+1:], '\n')
-				if end < 0 {
-					i = n
-				} else {
-					i += end + 2
-				}
-			} else if !canRawFallback {
-				return false
-			}
-		default:
-			if (c < 33 || c > 126) && !canRawFallback {
-				return false
-			}
+		if f.BrokenLiteral {
+			return true
 		}
 	}
 	if callback {
-		return hasDotQuoteTag || hasParenOrEq
+		return f.Surface&(scriptCallOrEqual|scriptQuoteOrMember) != 0
 	}
-	if !hasParenOrEq || !hasDotQuoteTag {
-		return false
-	}
-	// Stage 2: require at least one closed-set browser/process sink or source keyword.
-	for i := 0; i < n; {
-		c := b[i]
-		if isASCIIAlphaByte(c) || c == '_' || c == '$' {
-			start := i
-			i++
-			for i < n && (sqlNameByte(b[i]) || b[i] == '$') {
-				i++
-			}
-			if isBrowserExprKeyword(b[start:i]) {
-				return true
-			}
-			continue
-		}
-		i++
-	}
-	return false
+	return f.Surface&(scriptCallOrEqual|scriptQuoteOrMember) == scriptCallOrEqual|scriptQuoteOrMember && f.Words != 0
 }
 
 func browserExpression(b []byte) string {
@@ -578,15 +359,24 @@ func browserExpression(b []byte) string {
 	if len(b) == 0 || !isASCIIAlphaByte(b[0]) && b[0] != '$' && b[0] != '_' && b[0] != '(' {
 		return ""
 	}
-	if !browserExprPreGate(b, callback, template) {
+	plan := scriptExpression
+	if template {
+		if len(b) < 28 || !eqFoldASCII(b[:11], "constructor") {
+			return ""
+		}
+		plan = scriptLocal
+	}
+	p := browserCode{b: b}
+	f := p.read(plan, !template && !callback && mayFallbackRawBrowserGadget(b))
+	if !template && !browserScriptCandidate(b, callback, f) {
 		return ""
 	}
-	return evalBrowserExpression(b, callback, template)
+	return p.evaluate(callback, template, f.Status == 0 && p.n > 0)
 }
 
-func evalBrowserExpression(b []byte, callback, template bool) string {
-	p := browserCode{b: b}
-	if !p.lex() {
+func (p *browserCode) evaluate(callback, template, valid bool) string {
+	b := p.b
+	if !valid {
 		if declaredRawHTML(b) {
 			return "framework_raw_html"
 		}

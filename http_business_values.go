@@ -4,8 +4,6 @@ package secvec
 
 import (
 	"math/bits"
-
-	"github.com/yaklang/minirehs/ragel"
 )
 
 // One bit per key role in each plane. Only fields with a partner in
@@ -38,28 +36,6 @@ func (x businessValues) project(v *businessVector) {
 			}
 		}
 	}
-}
-
-// Use the framer's scalar kind and existing morphology tracks. Numeric
-// identifiers and textual identifiers are interchangeable. For time,
-// measurement and quantity roles distinguish numeric from free text.
-func (w *HTTPRegionWorkspace) businessValue(k int, m *httpFieldMeta, v *PVec2x, st *ragel.StreamStats) int {
-	if m.businessScalar == 't' || m.businessScalar == 'f' {
-		return businessBoolean
-	}
-	switch k {
-	case eventTimeKey, readingKey, quantityKey:
-		if m.businessScalar != 0 || v[DimNumericPurity] >= .9 {
-			return businessQuantity
-		}
-		if st != nil {
-			sc, flags := w.embed.sc, &w.engine.flags
-			if k == eventTimeKey && sc.HasFlag(flags.morphCleanTimestamp) || st.HasDecoded && (sc.TrackHasFlag(ragel.TrackDecoded, flags.morphPureInt) || sc.TrackHasFlag(ragel.TrackDecoded, flags.morphPureFloat)) {
-				return businessQuantity
-			}
-		}
-	}
-	return businessScalarValue
 }
 
 func (x *businessValues) add(other businessValues) {

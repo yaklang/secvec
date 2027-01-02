@@ -1,5 +1,17 @@
 package secvec
 
+import "github.com/yaklang/minirehs/ragel"
+
+var browserInputNameClassifier = func() *ragel.ASCIIClassifier {
+	c, err := ragel.CompileASCIIClassifier([]string{
+		`(?i:(?:user|untrusted|unsanitized|unescaped)_?(?:input|html|markup|content))`,
+	}, 256)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}()
+
 // The only alias carried across a statement is a simple declaration
 // read by the very next assignment. No block, write, call or intervening
 // statement may change the binding. JS identifiers are case-sensitive.
@@ -16,7 +28,7 @@ func (p *browserCode) markupBinding(sink, end int) bool {
 // The wildcard and executable URL must belong to the same call.
 // Only inspect a top-level URL-valued property of the message object.
 func (p *browserCode) scriptMessage(start, end int) bool {
-	if p.kind(start) != '{' || int(p.t[start].match) != end-1 {
+	if p.kind(start) != '{' || int(p.t[start].Mate) != end-1 {
 		return false
 	}
 	for i := start + 1; i < end-1; {
@@ -55,7 +67,7 @@ func (p *browserCode) scriptScheme() bool {
 		}
 		return n == i+3 && p.kind(i+1) == '=' && p.kind(i+2) == jsString && browserAuthority(p.text(i+2))
 	}
-	if p.kind(i) != jsIdent || p.kind(i+1) != '.' || p.kind(i+2) != jsIdent || p.kind(i+3) != '(' || int(p.t[i+3].match) != n-1 {
+	if p.kind(i) != jsIdent || p.kind(i+1) != '.' || p.kind(i+2) != jsIdent || p.kind(i+3) != '(' || int(p.t[i+3].Mate) != n-1 {
 		return false
 	}
 	return hasSuffixFoldASCII(p.text(i), "bridge") || p.word(i, "android") || p.word(i, "external")
@@ -77,17 +89,7 @@ func rawHTMLReference(v []byte) bool {
 }
 
 func inputName(b []byte) bool {
-	for _, prefix := range [...]string{"user", "untrusted", "unsanitized", "unescaped"} {
-		if len(b) <= len(prefix) || !sliceHasPrefixASCII(b, prefix) {
-			continue
-		}
-		name := b[len(prefix):]
-		if name[0] == '_' {
-			name = name[1:]
-		}
-		return eqFoldASCII(name, "input") || eqFoldASCII(name, "html") || eqFoldASCII(name, "markup") || eqFoldASCII(name, "content")
-	}
-	return false
+	return browserInputNameClassifier.Classify(b) != 0
 }
 
 func rawHTMLTag(b []byte) bool {
@@ -111,12 +113,18 @@ func rawHTMLTag(b []byte) bool {
 	if len(body) == 0 || !trimWSLUT[body[0]] {
 		return false
 	}
-	for _, token := range [...]string{"dangerouslySetInnerHTML", "=", "{", "{", "__html", ":"} {
+	consumeBrowserTok := func(tok string) bool {
 		body = browserSpace(body)
-		if !hasPrefixFoldASCII(body, token) {
+		if !hasPrefixFoldASCII(body, tok) {
 			return false
 		}
-		body = body[len(token):]
+		body = body[len(tok):]
+		return true
+	}
+	if !consumeBrowserTok("dangerouslySetInnerHTML") || !consumeBrowserTok("=") ||
+		!consumeBrowserTok("{") || !consumeBrowserTok("{") ||
+		!consumeBrowserTok("__html") || !consumeBrowserTok(":") {
+		return false
 	}
 	v, tail, ok := takeOperand(body, '}')
 	tail = browserSpace(tail)
@@ -147,7 +155,7 @@ func (p *browserCode) boundQueryValue(a, z int) bool {
 	if p.word(loc, "window") && p.kind(loc+1) == '.' {
 		loc += 2
 	}
-	if !p.property(loc, "location", "search") || int(p.t[5].match) != loc+3 {
+	if !p.property(loc, "location", "search") || int(p.t[5].Mate) != loc+3 {
 		return false
 	}
 	i := loc + 4

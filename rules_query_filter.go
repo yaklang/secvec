@@ -1,11 +1,16 @@
 package secvec
 
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
+)
+
 // The JSON reader supplies key, open and value events in grammar order.
 // Certify one data property with bounded, typed operands only. Do not
 // interpret a second record, duplicate property or partial value as data.
 type searchShape struct {
 	phase searchPhase
-	first memberRole
+	first vecplan.MemberRole
 	n     uint8
 }
 
@@ -43,12 +48,12 @@ func (s *searchShape) open(depth int, c byte) {
 	}
 }
 
-func (s *searchShape) key(depth int, b []byte, k memberRole) {
+func (s *searchShape) key(depth int, b []byte, k vecplan.MemberRole) {
 	if s.phase == searchInvalid {
 		return
 	}
 	switch {
-	case depth == 1 && s.phase == searchProperty && k == otherMember && dataProperty(b):
+	case depth == 1 && s.phase == searchProperty && k == vecplan.MemberOther && dataProperty(b):
 		s.phase = searchObject
 		return
 	case depth == 2 && s.phase == searchOperator:
@@ -96,7 +101,7 @@ func (s *searchShape) value(depth int, v []byte, text bool) {
 			s.phase = searchDone
 		}
 	case depth == 3 && s.phase == searchItems && s.n < 16 && text && len(v) >= 3 && len(v) <= 50:
-		if privilegedMember(accessRoleMember, v) {
+		if privilegedMember(vecplan.MemberAccessRole, v) {
 			s.phase = searchInvalid
 			return
 		}
@@ -107,7 +112,7 @@ func (s *searchShape) value(depth int, v []byte, text bool) {
 			}
 		}
 		s.n++
-	case depth == 3 && s.phase == searchNumber && !text && len(v) <= 16 && decimalWord(v):
+	case depth == 3 && s.phase == searchNumber && !text && len(v) <= 16 && fieldplan.TokenUnit(v).HasAny(fieldplan.UnitDecimal):
 		s.phase = searchDone
 	default:
 		s.phase = searchInvalid
@@ -170,16 +175,4 @@ func isISODateOrTimestamp(b []byte) bool {
 		}
 	}
 	return true
-}
-
-func closedQueryCollision(raw []byte, family string) bool {
-	switch family {
-	case ClassNoSQLiLDAPi, ClassCodeWebShell, ClassSQLi:
-		if b := trimScalar(raw); len(b) > 0 && b[0] == '{' {
-			_, ok := analyzeArgument(b)
-			return ok
-		}
-		return closedDirectorySearch(raw)
-	}
-	return false
 }

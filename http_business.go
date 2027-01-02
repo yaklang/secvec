@@ -9,8 +9,6 @@ import (
 	"math/bits"
 	"slices"
 	"strings"
-
-	"github.com/yaklang/minirehs/ragel"
 )
 
 // HTTPBusinessAlias gives a service-specific field the same business
@@ -38,17 +36,21 @@ func (p *HTTPProfile) WithBusinessAliases(aliases ...HTTPBusinessAlias) (*HTTPPr
 	if len(aliases) > 256 {
 		return nil, errors.New("secvec: too many business aliases")
 	}
-	profile.businessAliases = make(map[businessAliasKey]string, len(aliases))
+	profile.businessAliases = make(map[businessAliasKey]httpKeyFacts, len(aliases))
 	for _, a := range aliases {
+		if len(a.As) > 32 {
+			return nil, errors.New("secvec: invalid business alias")
+		}
+		target := independentKey(a.As)
 		if (a.Location != LocBody && a.Location != LocQuery && a.Location != LocCookie) || !validBusinessLabel(a.Name) ||
-			businessKey(a.Name) >= 0 || businessKey(a.As) < 0 {
+			independentKey(a.Name).business.Index() >= 0 || target.business.Index() < 0 {
 			return nil, errors.New("secvec: invalid business alias")
 		}
 		key := businessAliasKey{a.Location, strings.Clone(a.Name)}
-		if profile.businessAliases[key] != "" {
+		if _, exists := profile.businessAliases[key]; exists {
 			return nil, errors.New("secvec: duplicate business alias")
 		}
-		profile.businessAliases[key] = strings.Clone(a.As)
+		profile.businessAliases[key] = target
 	}
 	// Compute once, off the request path. Sort a copy to make the
 	// fingerprint independent of configuration order. Validated names
@@ -77,15 +79,6 @@ func (p *HTTPProfile) vocabulary() [32]byte {
 		return [32]byte{}
 	}
 	return p.businessVocabulary
-}
-
-func (p *HTTPProfile) businessName(f httpParamRef) string {
-	if p != nil && len(p.businessAliases) != 0 && len(f.name) <= maxBusinessLabelBytes {
-		if alias := p.businessAliases[businessAliasKey{f.loc, f.name}]; alias != "" {
-			return alias
-		}
-	}
-	return f.name
 }
 
 // HTTPBusinessSignals describes structural evidence for workload
@@ -147,11 +140,45 @@ type HTTPBusinessObservation struct {
 	hasData    bool
 	dangling   [8]uint16
 	vocabulary [32]byte
-	vector     businessVector
+	measures   businessMeasures
 }
 
 // Signals returns the observed relations, including those outside Top-K.
 func (o *HTTPBusinessObservation) Signals() HTTPBusinessSignals { return o.signals }
+
+// Cooccurs reports that two distinct key-pair signals were observed in
+// the same scope. Unrelated records may set both Signals without an edge.
+// Each argument must select one of HTTPBusinessLogin..HTTPBusinessOperation.
+// On incomplete observations a missing edge is not proof of absence.
+func (o *HTTPBusinessObservation) Cooccurs(a, b HTTPBusinessSignals) bool {
+	if o == nil || a == b || a > HTTPBusinessOperation || b > HTTPBusinessOperation ||
+		bits.OnesCount32(uint32(a)) != 1 || bits.OnesCount32(uint32(b)) != 1 {
+		return false
+	}
+	i, j := bits.TrailingZeros32(uint32(a)), bits.TrailingZeros32(uint32(b))
+	return o.measures.joined&(1<<businessEdge(i, j)) != 0
+}
+
+// HTTPBusinessDomains is a snapshot of value types on paired keys.
+// In each mask, bits 2*i and 2*i+1 are the two key roles of signal
+// 1<<i (0 <= i < 8). Both bits require a partner in their own scope.
+// No names, values, counts or identifiers are retained.
+type HTTPBusinessDomains struct {
+	Scalar, Quantity, Boolean uint16
+}
+
+// PairedDomains returns the captured key-role masks without applying
+// model-specific projections. Consult Complete for coverage.
+func (o *HTTPBusinessObservation) PairedDomains() HTTPBusinessDomains {
+	if o == nil {
+		return HTTPBusinessDomains{}
+	}
+	return HTTPBusinessDomains{
+		Scalar:   o.values[businessScalarValue],
+		Quantity: o.values[businessQuantity],
+		Boolean:  o.values[businessBoolean],
+	}
+}
 
 // Fields counts all admitted value regions, including fast scalars.
 func (o *HTTPBusinessObservation) Fields() int { return o.fields }
@@ -221,10 +248,10 @@ type businessVector [bizSize]float32
 
 type httpBusinessCapture struct {
 	HTTPBusinessObservation
-	active     bool
-	data, used int
-	scopes     [32]businessScope
-	variables  httpVariableIndex
+	active    bool
+	used      int
+	scopes    [32]businessScope
+	variables httpVariableIndex
 }
 
 type businessScope struct {
@@ -268,59 +295,14 @@ func (b *httpBusinessCapture) method(method string) {
 	case "DELETE":
 		i = 4
 	}
-	b.vector[i] = 1
+	b.measures.methods |= 1 << i
 }
 
 // Adjacent key roles form a relation only within one exact object,
 // parameter list or form. An identical JSON path in another array
 // element has a different opening offset. Never join by a hash alone.
-func businessKey(name string) int {
-	var key [32]byte
-	if len(name) > len(key) {
-		return -1
-	}
-	for i := 0; i < len(name); i++ {
-		key[i] = asciiLowerLUT[name[i]]
-	}
-	switch string(key[:len(name)]) {
-	case "login", "email", "user", "username", "account":
-		return 0
-	case "password", "passwd", "pwd", "otp":
-		return 1
-	case "client_id", "clientid":
-		return 2
-	case "grant_type", "response_type":
-		return 3
-	case "search", "q", "keyword", "term":
-		return 4
-	case "page", "limit", "page_size", "offset", "filter", "sort":
-		return 5
-	case "role", "speaker":
-		return 6
-	case "content", "message", "text":
-		return 7
-	case "event", "event_type", "action":
-		return 8
-	case "time", "timestamp", "ts", "created_at":
-		return 9
-	case "metric", "measurement", "series":
-		return 10
-	case "value", "reading":
-		return 11
-	case "sku", "product", "product_id", "item_id":
-		return 12
-	case "qty", "quantity", "units":
-		return 13
-	case "query":
-		return 14
-	case "operationname", "operation_name":
-		return 15
-	}
-	return -1
-}
-
 func (b *httpBusinessCapture) bind(k, place int, m *httpFieldMeta) *businessScope {
-	b.vector[bizKey+k] = 1
+	b.measures.keys |= 1 << k
 	for i := 0; i <= b.used; i++ {
 		if i == len(b.scopes) {
 			b.gaps |= HTTPBusinessScopeLimit
@@ -343,121 +325,6 @@ func (b *httpBusinessCapture) bind(k, place int, m *httpFieldMeta) *businessScop
 		return s
 	}
 	return nil
-}
-
-func (b *httpBusinessCapture) field(w *HTTPRegionWorkspace, index int, v *PVec2x, st *ragel.StreamStats) {
-	f, m, sc := w.frame.batch.slots[index], &w.views.fields[index], w.embed.sc
-	b.fields++
-	if m.truncated || m.broken || m.overflow || m.noTrack || m.document == math.MaxUint32 {
-		b.gaps |= HTTPBusinessFieldGap
-	}
-	if m.conflict {
-		b.gaps |= HTTPBusinessContainerConflict
-	}
-	if f.loc == LocBody {
-		b.vector[bizContainer+int(m.container)] = 1
-		if m.envelope != httpOpaque {
-			b.vector[bizContainer+int(m.envelope)] = 1
-		}
-		if m.container == httpMultipart && (m.filename || m.fileContent) {
-			b.signals |= HTTPBusinessUpload
-		}
-		if m.container == httpRPC || m.envelope == httpRPC {
-			b.signals |= HTTPBusinessRPC
-		}
-		if m.container == httpJSON && len(f.name) > 1 && f.name[0] == '$' {
-			b.signals |= HTTPBusinessFilterKey
-		}
-	}
-	if f.loc == LocPath || f.loc == LocHeader || m.component == httpNameOnly {
-		return
-	}
-	b.data++
-	b.hasData = b.hasData || len(f.value) != 0
-	name := w.context.profile.businessName(f)
-	role, fit := httpFieldRole(name, f.loc, m.shape, m.fit)
-	b.vector[bizRole+int(role)]++
-	b.vector[bizShape+int(m.shape)]++
-	b.vector[bizContext] += httpBit(m.layers > 0)
-	b.vector[bizContext+1] += httpBit(m.unstable)
-	b.vector[bizContext+2] += httpBit(m.residual)
-	b.vector[bizContext+3] = max(b.vector[bizContext+3], float32(min(m.depth, 8))/8)
-	for i, dim := range [...]int{DimNaturalTextLike, DimStructuredLike, DimB64JWTLike, DimSymbolDensity} {
-		b.vector[bizMorph+i] = max(b.vector[bizMorph+i], v[dim])
-		b.vector[bizMorph+4+i] += v[dim]
-	}
-	if role == HTTPRoleDocument && v[DimStructuredLike] > 0 {
-		b.signals |= HTTPBusinessDocument
-	}
-	if m.component == httpValueOnly && !m.broken && !m.truncated && !m.conflict {
-		// Only schema roles are stable across locations. An inferred
-		// role would count transport and value shape a second time.
-		if fit != 1 {
-			role = HTTPRoleUnknown
-		}
-		shape := businessShape(f, role, m, v, st)
-		k := businessKey(name)
-		chat := m.inputRole != 0 && w.context.jsonBody && !w.budget.ambiguousPrompt
-		// Account and product identifiers can be represented as
-		// numbers or as strings by different clients. Their wire
-		// representation is not a distinct business interaction.
-		if (k == 0 || k == 12) && shape&(shapeNumber|shapeAlphanumeric|shapeIdentifier|shapeMailbox) != 0 {
-			shape = shapeWord
-		}
-		if k < 0 {
-			if !chat || m.inputRole != textType {
-				b.shapes[contentKeys+int(role)] |= shape
-			}
-		} else {
-			b.shapes[k] |= shape
-		}
-		if k >= 0 && len(f.value) > 0 && !m.filename && !m.fileContent {
-			s := b.bind(k, locationIndex(f.loc), m)
-			if s != nil {
-				s.shapes[k] |= shape
-				s.values[w.businessValue(k, m, v, st)] |= 1 << k
-				if chat && m.businessScalar == 0 {
-					switch {
-					case m.inputRole == partsRole:
-						s.linked |= 1 << k
-					case m.inputRole == userInput, m.inputRole == assistantText:
-						b.ordered[speakerPair] |= contentKinds(shape) << (4 * (m.inputRole - userInput))
-						if f.name == "text" {
-							s.linked |= 1 << k
-							b.typedParts = true
-							b.bindShapes(messagePair, shapeWord, shape)
-						}
-					}
-				}
-				if k >= 14 {
-					b.operation(s, w, index, k, st)
-				}
-			}
-		}
-	}
-	// Consume only the mandatory SQL and markup grammars. Optional observation
-	// modes and their larger token budgets must not add relationships.
-	if st == nil || (m.argument != ragel.SyntaxSQL && m.argument != argumentWeb) || st.BytesTotal != len(f.value) {
-		return
-	}
-	s, a := fieldArgument(sc, f, m)
-	if a == nil || s.Status.Incomplete() {
-		return
-	}
-	if m.argument == ragel.SyntaxSQL {
-		q := &s.SQL
-		if a.at(0) == argSelect && q.Status == ragel.SyntaxComplete && q.Recoveries == 0 && q.Statements == 1 && q.LinkedClauses > 0 && q.Bindings.Sources > 0 && q.Bindings.Mutations == 0 {
-			b.signals |= HTTPBusinessSQLRead
-			if q.Flow.SourcedComputations > 0 {
-				b.signals |= HTTPBusinessSQLCompute
-			}
-		}
-	} else if s.Markup.Elements > 0 && s.Markup.Recoveries == 0 && !s.Markup.Status.Incomplete() {
-		b.signals |= HTTPBusinessMarkup
-		if s.Markup.Scripts+s.Markup.ScriptAttrs > 0 {
-			b.signals |= HTTPBusinessEmbeddedCode
-		}
-	}
 }
 
 func (b *httpBusinessCapture) finish(w *HTTPRegionWorkspace, err error, input HTTPInputState, status HTTPStatus) HTTPBusinessObservation {
@@ -494,38 +361,10 @@ func (b *httpBusinessCapture) finish(w *HTTPRegionWorkspace, err error, input HT
 	if b.conflict {
 		b.signals &^= HTTPBusinessNamedOperation
 	}
-	v := &b.vector
-	copy(v[bizLocation:bizRole], w.global[104:109])
-	v[bizContext+4], v[bizContext+5] = w.global[125], w.global[126]
-	if b.data > 0 {
-		inv := 1 / float32(b.data)
-		for i := bizRole; i < bizContext+3; i++ {
-			v[i] *= inv
-		}
-		for i := bizMorph + 4; i < bizUnpaired; i++ {
-			v[i] *= inv
-		}
-	}
-	for mask := uint32(b.signals); mask != 0; mask &= mask - 1 {
-		v[bizRelation+bits.TrailingZeros32(mask)] = 1
-	}
+	copy(b.measures.location[:], w.global[104:109])
+	copy(b.measures.context[:], w.global[125:127])
 	for i := 0; i < b.used; i++ {
 		b.join(&b.scopes[i])
-	}
-	scaleBusiness(v[:bizRole], .5)
-	scaleBusiness(v[bizRole:bizRelation], 1)
-	scaleBusiness(v[bizKey:bizMorph], 1)
-	scaleBusiness(v[bizMorph:bizUnpaired], .5)
-	scaleBusiness(v[bizUnpaired:bizTyped], .25)
-	b.values.project(v)
-	scaleBusiness(v[bizTyped:bizJoined], 1)
-	scaleBusiness(v[bizJoined:], 2)
-	// Only document observations need model-specific normalization.
-	// Keep their raw relation bits so old models use the original
-	// floating point operations without a second extraction.
-	if b.signals&HTTPBusinessDocument == 0 {
-		scaleBusiness(v[bizRelation:bizKey], 2)
-		scaleBusiness(v[:], 1)
 	}
 	return b.HTTPBusinessObservation
 }
@@ -534,10 +373,10 @@ func (b *httpBusinessCapture) finish(w *HTTPRegionWorkspace, err error, input HT
 // should neither dilute the paired roles nor count as another binding.
 // Normalize it independently with the same weight as value morphology.
 func (o *HTTPBusinessObservation) project(dst *businessVector, legacy bool) *businessVector {
+	o.projectFields(dst)
 	if o.signals&HTTPBusinessDocument == 0 {
-		return &o.vector
+		return dst
 	}
-	*dst = o.vector
 	if !legacy {
 		dst[bizDocument] = 0
 	}
@@ -567,9 +406,7 @@ func (o *HTTPBusinessObservation) join(s *businessScope) {
 	}
 	other := keys &^ bound
 	o.unpaired |= other &^ s.linked
-	for mask := other; mask != 0; mask &= mask - 1 {
-		o.vector[bizUnpaired+bits.TrailingZeros16(mask)] = 1
-	}
+	o.measures.single |= other
 	for pairs != 0 {
 		i := bits.TrailingZeros16(pairs) / 2
 		o.bindShapes(i, s.shapes[2*i], s.shapes[2*i+1])
@@ -577,7 +414,7 @@ func (o *HTTPBusinessObservation) join(s *businessScope) {
 		pairs &= pairs - 1
 		for mask := pairs; mask != 0; mask &= mask - 1 {
 			j := bits.TrailingZeros16(mask) / 2
-			o.vector[bizJoined+businessEdge(i, j)] = 1
+			o.measures.joined |= 1 << businessEdge(i, j)
 		}
 	}
 }
@@ -593,4 +430,84 @@ func scaleBusiness(x []float32, weight float64) {
 			x[i] *= k
 		}
 	}
+}
+
+// HTTPBusinessVector is a detached numerical projection. It carries no
+// labels, field spellings or authorization to classify a request.
+type HTTPBusinessVector [bizSize]float32
+
+// HTTPBusinessPairing describes committed relationships across carriers.
+type HTTPBusinessPairing struct {
+	Partners, Unpaired uint16
+	Order              [speakerPair + 1]uint16
+	TypedParts, Mixed  bool
+}
+
+// Pairing returns masks by value, never references into the worker.
+func (o *HTTPBusinessObservation) Pairing() HTTPBusinessPairing {
+	if o == nil {
+		return HTTPBusinessPairing{}
+	}
+	return HTTPBusinessPairing{Partners: o.partners, Unpaired: o.unpaired, Order: o.ordered, TypedParts: o.typedParts, Mixed: o.mixedPair}
+}
+
+// HTTPBusinessView selects a representation of a committed observation.
+type HTTPBusinessView uint8
+
+const (
+	BusinessFieldView HTTPBusinessView = iota
+	BusinessRelationView
+	BusinessDocumentV3View
+	BusinessContentView
+)
+
+// Projection returns a copy of one requested view. Unsupported or absent
+// views have no projection and do not fall through to a different version.
+func (o *HTTPBusinessObservation) Projection(view HTTPBusinessView) (HTTPBusinessVector, bool) {
+	if o == nil || !o.complete && o.gaps == 0 {
+		return HTTPBusinessVector{}, false
+	}
+	var dst businessVector
+	var v *businessVector
+	switch view {
+	case BusinessFieldView:
+		o.projectFields(&dst)
+		v = &dst
+	case BusinessRelationView, BusinessDocumentV3View:
+		v = o.project(&dst, view == BusinessDocumentV3View)
+	case BusinessContentView:
+		v = o.projectContent(&dst)
+	}
+	if v == nil {
+		return HTTPBusinessVector{}, false
+	}
+	return HTTPBusinessVector(*v), true
+}
+
+// HTTPBusinessDistance contains numerical diagnostics only. A vector by
+// itself has no transport context or authority to assign a business label.
+type HTTPBusinessDistance struct {
+	Similarity, Margin float32
+	Support            int
+}
+
+// Distance evaluates an unbound relation model against an already
+// normalized field vector. Bound and carrier-specific models require
+// an actual observation and must be evaluated with Classify.
+func (m *HTTPBusinessModel) Distance(v *HTTPBusinessVector) (HTTPBusinessDistance, bool) {
+	if m == nil || len(m.centers) == 0 || v == nil || m.vocabulary != nil || m.content || m.legacy {
+		return HTTPBusinessDistance{}, false
+	}
+	var norm float64
+	for _, x := range v {
+		if !(x >= 0 && x <= 1) {
+			return HTTPBusinessDistance{}, false
+		}
+		norm += float64(x) * float64(x)
+	}
+	if norm < 1-1e-5 || norm > 1+1e-5 {
+		return HTTPBusinessDistance{}, false
+	}
+	best, second, at := m.nearestMeasure((*businessVector)(v))
+	return HTTPBusinessDistance{Similarity: best, Margin: best - second, Support: m.centers[at].groups}, true
 }

@@ -1,99 +1,25 @@
 package secvec
 
-func isExecExt(ext []byte) bool {
-	switch len(ext) {
-	case 2:
-		return eqFoldASCII(ext, "pl") || eqFoldASCII(ext, "sh")
-	case 3:
-		return eqFoldASCII(ext, "php") || eqFoldASCII(ext, "pht") || eqFoldASCII(ext, "asp") ||
-			eqFoldASCII(ext, "asa") || eqFoldASCII(ext, "cer") || eqFoldASCII(ext, "cdx") ||
-			eqFoldASCII(ext, "jsp") || eqFoldASCII(ext, "war") || eqFoldASCII(ext, "exe") ||
-			eqFoldASCII(ext, "dll") || eqFoldASCII(ext, "bat") || eqFoldASCII(ext, "cmd") ||
-			eqFoldASCII(ext, "msi") || eqFoldASCII(ext, "scr") || eqFoldASCII(ext, "vbs") ||
-			eqFoldASCII(ext, "ps1") || eqFoldASCII(ext, "cgi") || eqFoldASCII(ext, "vsi") ||
-			eqFoldASCII(ext, "cfm") || eqFoldASCII(ext, "cfc") || eqFoldASCII(ext, "hta") ||
-			eqFoldASCII(ext, "cpl")
-	case 4:
-		return eqFoldASCII(ext, "php3") || eqFoldASCII(ext, "php4") || eqFoldASCII(ext, "php5") ||
-			eqFoldASCII(ext, "php7") || eqFoldASCII(ext, "php8") || eqFoldASCII(ext, "phar") ||
-			eqFoldASCII(ext, "phps") || eqFoldASCII(ext, "aspx") || eqFoldASCII(ext, "ashx") ||
-			eqFoldASCII(ext, "asmx") || eqFoldASCII(ext, "asax") || eqFoldASCII(ext, "jspx") ||
-			eqFoldASCII(ext, "jspf") || eqFoldASCII(ext, "jspa")
-	case 5:
-		return eqFoldASCII(ext, "phtml")
-	}
-	return false
-}
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"math/bits"
+	"strings"
 
-func isAltStandaloneExecExt(ext []byte) bool {
-	switch len(ext) {
-	case 3:
-		return eqFoldASCII(ext, "pht") || eqFoldASCII(ext, "asa") || eqFoldASCII(ext, "cer") ||
-			eqFoldASCII(ext, "cdx") || eqFoldASCII(ext, "vsi")
-	case 4:
-		return eqFoldASCII(ext, "phar") || eqFoldASCII(ext, "php3") || eqFoldASCII(ext, "php4") ||
-			eqFoldASCII(ext, "php5") || eqFoldASCII(ext, "php7") || eqFoldASCII(ext, "php8")
-	case 5:
-		return eqFoldASCII(ext, "phtml")
-	}
-	return false
-}
+	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/vecplan"
+)
 
-func isPrimaryScriptExt(ext []byte) bool {
-	switch len(ext) {
-	case 2:
-		return eqFoldASCII(ext, "pl") || eqFoldASCII(ext, "sh")
-	case 3:
-		return eqFoldASCII(ext, "php") || eqFoldASCII(ext, "asp") || eqFoldASCII(ext, "jsp") ||
-			eqFoldASCII(ext, "war") || eqFoldASCII(ext, "exe") || eqFoldASCII(ext, "cgi") ||
-			eqFoldASCII(ext, "vsi") || eqFoldASCII(ext, "cfm") || eqFoldASCII(ext, "cfc")
-	case 4:
-		return eqFoldASCII(ext, "aspx") || eqFoldASCII(ext, "ashx") || eqFoldASCII(ext, "asmx") ||
-			eqFoldASCII(ext, "asax") || eqFoldASCII(ext, "jspx") || eqFoldASCII(ext, "jspf")
-	}
-	return false
-}
+var extensionForms = vecplan.ExtensionForms()
 
-func isSafeTailExt(ext []byte) bool {
-	switch len(ext) {
-	case 2:
-		return eqFoldASCII(ext, "gz") || eqFoldASCII(ext, "7z") || eqFoldASCII(ext, "xz")
-	case 3:
-		return eqFoldASCII(ext, "jpg") || eqFoldASCII(ext, "png") || eqFoldASCII(ext, "gif") ||
-			eqFoldASCII(ext, "bmp") || eqFoldASCII(ext, "ico") || eqFoldASCII(ext, "svg") ||
-			eqFoldASCII(ext, "txt") || eqFoldASCII(ext, "pdf") || eqFoldASCII(ext, "doc") ||
-			eqFoldASCII(ext, "xls") || eqFoldASCII(ext, "ppt") || eqFoldASCII(ext, "zip") ||
-			eqFoldASCII(ext, "tar") || eqFoldASCII(ext, "rar") || eqFoldASCII(ext, "htm") ||
-			eqFoldASCII(ext, "xml") || eqFoldASCII(ext, "csv") || eqFoldASCII(ext, "log") ||
-			eqFoldASCII(ext, "bak") || eqFoldASCII(ext, "old") || eqFoldASCII(ext, "tmp") ||
-			eqFoldASCII(ext, "jsp") || eqFoldASCII(ext, "php") || eqFoldASCII(ext, "asp")
-	case 4:
-		return eqFoldASCII(ext, "jpeg") || eqFoldASCII(ext, "webp") || eqFoldASCII(ext, "docx") ||
-			eqFoldASCII(ext, "xlsx") || eqFoldASCII(ext, "pptx") || eqFoldASCII(ext, "html") ||
-			eqFoldASCII(ext, "json") || eqFoldASCII(ext, "jspx") || eqFoldASCII(ext, "aspx")
-	case 5:
-		return eqFoldASCII(ext, "phtml")
+func extensionClasses(ext []byte) uint64 {
+	if len(ext) < 2 || len(ext) > 5 {
+		return 0
 	}
-	return false
+	return extensionForms.Classify(ext)
 }
-
-func isMediaBeforeExecExt(ext []byte) bool {
-	switch len(ext) {
-	case 2:
-		return eqFoldASCII(ext, "gz") || eqFoldASCII(ext, "7z") || eqFoldASCII(ext, "xz")
-	case 3:
-		return eqFoldASCII(ext, "jpg") || eqFoldASCII(ext, "png") || eqFoldASCII(ext, "gif") ||
-			eqFoldASCII(ext, "bmp") || eqFoldASCII(ext, "ico") || eqFoldASCII(ext, "svg") ||
-			eqFoldASCII(ext, "txt") || eqFoldASCII(ext, "pdf") || eqFoldASCII(ext, "doc") ||
-			eqFoldASCII(ext, "zip") || eqFoldASCII(ext, "tar") || eqFoldASCII(ext, "rar") ||
-			eqFoldASCII(ext, "csv") || eqFoldASCII(ext, "xml") || eqFoldASCII(ext, "htm") ||
-			eqFoldASCII(ext, "bak") || eqFoldASCII(ext, "old") || eqFoldASCII(ext, "tmp")
-	case 4:
-		return eqFoldASCII(ext, "jpeg") || eqFoldASCII(ext, "webp") || eqFoldASCII(ext, "html") ||
-			eqFoldASCII(ext, "json") || eqFoldASCII(ext, "docx") || eqFoldASCII(ext, "xlsx")
-	}
-	return false
-}
+func isExecExt(ext []byte) bool          { return extensionClasses(ext)&fieldplan.ExtExec != 0 }
+func isPrimaryScriptExt(ext []byte) bool { return extensionClasses(ext)&fieldplan.ExtPrimary != 0 }
+func isSafeTailExt(ext []byte) bool      { return extensionClasses(ext)&fieldplan.ExtTail != 0 }
 
 // Encoded and direct control spellings are emitted by the field program.
 var encodedFilenamePatterns = []miniMaskACPat{
@@ -136,39 +62,6 @@ func cleanFilenameMask(m *[4]uint64) bool {
 	const controls = (1<<32 - 1) &^ (1<<'\t' | 1)
 	const delimiters = 1<<'<' | 1<<'>' | 1<<'"' | 1<<'\'' | 1<<'='
 	return m[0]&(controls|delimiters) == 0
-}
-
-func hasAlnumRun(b []byte, minRun int) bool {
-	if len(b) < minRun {
-		return false
-	}
-	if minRun >= 8 {
-		step := minRun - 1
-		hit := false
-		for p := step; p < len(b); p += step {
-			c := asciiLowerLUT[b[p]]
-			if c == asciiLowerLUT[b[p-1]] && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
-				hit = true
-				break
-			}
-		}
-		if !hit {
-			return false
-		}
-	}
-	run := 1
-	for i := 1; i < len(b); i++ {
-		c := asciiLowerLUT[b[i]]
-		if c == asciiLowerLUT[b[i-1]] && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
-			run++
-			if run >= minRun {
-				return true
-			}
-		} else {
-			run = 1
-		}
-	}
-	return false
 }
 
 var (
@@ -313,54 +206,52 @@ var uploadExcerptSpecs = []miniMaskACPat{
 
 var uploadPartExcerptSet = newMiniMaskAC(uploadExcerptSpecs)
 
+// The informal suffix need not have an ASCII dot. Dotted evidence
+// separately records the label width to locate its original boundary.
+const (
+	suffixExec = iota
+	suffixPrimary
+	suffixDotted
+	suffixWidth
+)
+
+var extensionTails = func() *ragel.LiteralMask {
+	var specs []ragel.LiteralBit
+	for _, word := range strings.Split(fieldplan.ExecSpellings, "|") {
+		specs = append(specs, ragel.LiteralBit{Text: word, Bit: suffixExec}, ragel.LiteralBit{Text: "." + word, Bit: suffixDotted})
+	}
+	for _, word := range strings.Split(fieldplan.PrimarySpellings, "|") {
+		specs = append(specs, ragel.LiteralBit{Text: "." + word, Bit: suffixPrimary})
+	}
+	for _, word := range strings.Split(fieldplan.TailSpellings, "|") {
+		specs = append(specs, ragel.LiteralBit{Text: "." + word, Bit: suffixWidth + len(word)})
+	}
+	return fieldplan.CompileFieldLiterals(specs)
+}()
+
 func hasTailPrimaryScriptExt(raw []byte) bool {
-	n := len(raw)
-	if n < 4 || !isASCIIAlphaByte(raw[n-1]) {
+	if len(raw) < 4 {
 		return false
 	}
-	for extLen := 2; extLen <= 4 && extLen < n; extLen++ {
-		if raw[n-1-extLen] == '.' {
-			return isPrimaryScriptExt(raw[n-extLen:])
-		}
-	}
-	return false
+	f, _ := extensionTails.Terminal(raw)
+	return f&(1<<suffixPrimary) != 0
 }
-
 func hasTailExecExt(raw []byte) bool {
-	n := len(raw)
-	if n < 3 {
+	if len(raw) < 3 {
 		return false
 	}
-	cLast := raw[n-1]
-	if !isASCIIAlphaByte(cLast) && !jsonDigit(cLast) {
-		return false
-	}
-	for extLen := 2; extLen <= 5 && extLen < n; extLen++ {
-		if isExecExt(raw[n-extLen:]) {
-			return true
-		}
-	}
-	return false
+	f, _ := extensionTails.Terminal(raw[1:])
+	return f&(1<<suffixExec) != 0
 }
-
 func tailSafeExtDot(raw []byte) int {
-	n := len(raw)
-	if n < 4 {
+	if len(raw) < 4 {
 		return -1
 	}
-	cLast := raw[n-1]
-	if !isASCIIAlphaByte(cLast) && cLast != 'z' && cLast != 'Z' {
+	f, _ := extensionTails.Terminal(raw)
+	if f>>suffixWidth == 0 {
 		return -1
 	}
-	for extLen := 2; extLen <= 5 && extLen < n; extLen++ {
-		if raw[n-1-extLen] == '.' {
-			if isSafeTailExt(raw[n-extLen:]) {
-				return n - 1 - extLen
-			}
-			return -1
-		}
-	}
-	return -1
+	return len(raw) - 1 - bits.TrailingZeros64(f>>suffixWidth)
 }
 
 func uploadFilenameProof(raw []byte, fromMultipartFilename bool) scalarProof {
@@ -449,21 +340,23 @@ func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, 
 	// Embedded Content-Disposition filename parameter injection (e.g. a.php"; filename="b.jpg)
 	if (m[0]&(1<<'"'|1<<'\'') != 0 && maskHas(m, ';') && maskHas(m, '=') ||
 		percent && maskHas(m, '2') && maskHas(m, '3') && maskLetter(m, 'b') && maskLetter(m, 'd')) &&
-		maskLetter(m, 'f') && maskLetter(m, 'i') && maskLetter(m, 'l') && maskLetter(m, 'e') && maskLetter(m, 'n') && maskLetter(m, 'a') && maskLetter(m, 'm') {
-		if fnIdx := seekToken(raw, "filename"); fnIdx >= 4 {
-			for _, sep := range [...]string{`"; filename=`, `'; filename=`, `";filename=`, `';filename=`, "%22%3b%20filename%3d", "%22%3bfilename%3d"} {
-				if idx := seekToken(raw, sep); idx > 2 && findByte(raw[:idx], ' ') < 0 {
-					first := stripOuterQuotes(raw[:idx])
-					second := stripOuterQuotes(trimScalar(raw[idx+len(sep):]))
-					if d1 := findLastByte(first, '.'); d1 > 0 && isExecExt(first[d1+1:]) {
-						return scalarProof{ClassFileUpload, "double_filename_spoof"}
-					}
-					if d2 := findLastByte(second, '.'); d2 > 0 && isExecExt(second[d2+1:]) {
-						return scalarProof{ClassFileUpload, "double_filename_spoof"}
-					}
-					if hasToken(first, "../") || hasToken(first, `..\`) || hasToken(second, "../") || hasToken(second, `..\`) {
-						return scalarProof{ClassFileUpload, "double_filename_spoof"}
-					}
+		maskLetter(m, 'f') && maskLetter(m, 'i') && maskLetter(m, 'l') && maskLetter(m, 'e') && maskLetter(m, 'n') && maskLetter(m, 'a') && maskLetter(m, 'm') &&
+		hasToken(raw, "filename") && findByte(raw[:3], ' ') < 0 {
+		for idx := 3; idx < len(raw) && raw[idx] != ' '; idx++ {
+			if raw[idx] != '"' && raw[idx] != '\'' && raw[idx] != '%' {
+				continue
+			}
+			if bits, sepLen := uploadDoubleFilenameSep.LongestPrefix(raw[idx:]); bits != 0 {
+				first := stripOuterQuotes(raw[:idx])
+				second := stripOuterQuotes(trimScalar(raw[idx+sepLen:]))
+				if d1 := findLastByte(first, '.'); d1 > 0 && isExecExt(first[d1+1:]) {
+					return scalarProof{ClassFileUpload, "double_filename_spoof"}
+				}
+				if d2 := findLastByte(second, '.'); d2 > 0 && isExecExt(second[d2+1:]) {
+					return scalarProof{ClassFileUpload, "double_filename_spoof"}
+				}
+				if hasToken(first, "../") || hasToken(first, `..\`) || hasToken(second, "../") || hasToken(second, `..\`) {
+					return scalarProof{ClassFileUpload, "double_filename_spoof"}
 				}
 			}
 		}
@@ -491,12 +384,18 @@ func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, 
 		percent && (maskHas(m, '\'') || maskHas(m, '2') && maskHas(m, '7')) &&
 			(maskLetter(m, 'f') && (maskLetter(m, 'b') || maskLetter(m, 'd')) || maskLetter(m, 'a'))) &&
 		tailSafeExtDot(raw) > 5 {
-		for _, sep := range [...]string{"%bf%27", "%df%27", "%aa%27", "%bf'", "%df'", "\xbf'", "\xdf'"} {
-			if idx := seekToken(raw, sep); idx > 3 {
-				prefix, suffix := raw[:idx], raw[idx+len(sep):]
-				if d := findLastByte(prefix, '.'); d > 0 && isExecExt(prefix[d+1:]) && len(suffix) >= 3 && suffix[0] == '.' && isSafeTailExt(suffix[1:]) {
-					return scalarProof{ClassFileUpload, "multibyte_quote_extension"}
+		for idx := 0; idx+2 < len(raw); idx++ {
+			if raw[idx] != '%' && raw[idx] != 0xbf && raw[idx] != 0xdf {
+				continue
+			}
+			if sepLen := matchMultibyteQuoteSepLen(raw[idx:]); sepLen > 0 {
+				if idx > 3 {
+					prefix, suffix := raw[:idx], raw[idx+sepLen:]
+					if d := findLastByte(prefix, '.'); d > 0 && isExecExt(prefix[d+1:]) && len(suffix) >= 3 && suffix[0] == '.' && isSafeTailExt(suffix[1:]) {
+						return scalarProof{ClassFileUpload, "multibyte_quote_extension"}
+					}
 				}
+				break
 			}
 		}
 	}
@@ -635,142 +534,7 @@ func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, 
 		return scalarProof{}
 	}
 
-	pathPart := raw
-	hasScheme := false
-	if (pathPart[0]|32) == 'h' && (sliceHasPrefixASCII(pathPart, "http://") || sliceHasPrefixASCII(pathPart, "https://")) {
-		if !fromMultipartFilename && (m[0]&(1<<'?'|1<<'='|1<<'&'|1<<'#') != 0 || !hasTailPrimaryScriptExt(pathPart)) {
-			return scalarProof{}
-		}
-		hasScheme = true
-		schemeLen := 7
-		if (pathPart[4] | 32) == 's' {
-			schemeLen = 8
-		}
-		slash := findByte(pathPart[schemeLen:], '/')
-		if slash < 0 {
-			return scalarProof{}
-		}
-		pathPart = pathPart[schemeLen+slash:]
-	}
-
-	// 8. Long buffer-stuffing filename (>= 200B, including UTF-8 basenames)
-	if !hasScheme && len(raw) >= 200 && (uploadPathAlphabet(m) || isUTF8PathTokenBytes(pathPart)) {
-		baseUTF8 := pathPart
-		if maskHas(m, '/') {
-			if slash := findLastByte(pathPart, '/'); slash >= 0 {
-				baseUTF8 = pathPart[slash+1:]
-			}
-		}
-		if len(baseUTF8) > 0 {
-			singleSegs := 0
-			if maskHas(m, '/') {
-				singleSegs = countSingleCharDirSegments(raw)
-			}
-			d := findLastByte(baseUTF8, '.')
-			execEnd := d > 0 && isExecExt(baseUTF8[d+1:])
-			if hasAlnumRun(baseUTF8, 64) || singleSegs >= 25 || (fromMultipartFilename && len(baseUTF8) >= 200) || execEnd {
-				return scalarProof{ClassFileUpload, "oversized_upload_filename"}
-			}
-		}
-	}
-
-	// Only a scheme consumes a prefix. Otherwise the scanner has
-	// already classified exactly this path, including any separators.
-	if !hasScheme && !uploadPathAlphabet(m) {
-		return scalarProof{}
-	}
-	base := pathPart
-	if maskHas(m, '/') {
-		if slash := findLastByte(pathPart, '/'); slash >= 0 {
-			base = pathPart[slash+1:]
-		}
-	}
-	if len(base) == 0 {
-		return scalarProof{}
-	}
-	if hasScheme {
-		if base[0] == '.' {
-			return scalarProof{}
-		}
-		dot := findLastByte(base, '.')
-		if dot <= 0 {
-			return scalarProof{}
-		}
-		ext := base[dot+1:]
-		primaryUpload := isPrimaryScriptExt(ext) && hasUploadDirSegment(pathPart)
-		if !primaryUpload && !fromMultipartFilename {
-			return scalarProof{}
-		}
-		if !isURLPathTokenBytes(pathPart) {
-			return scalarProof{}
-		}
-	}
-
-	if base[0] == '.' || !dot {
-		if fromMultipartFilename && len(raw) >= 6 && raw[0] == '/' &&
-			(sliceHasPrefixASCII(raw, "/etc/") || sliceHasPrefixASCII(raw, "/root/.ssh/") || sliceHasPrefixASCII(raw, "/var/spool/cron/")) {
-			return scalarProof{ClassPathTraversal, "multipart_absolute_system_path"}
-		}
-		return scalarProof{}
-	}
-	lastDot := findLastByte(base, '.')
-	if lastDot <= 0 {
-		if fromMultipartFilename && len(raw) >= 6 && raw[0] == '/' &&
-			(sliceHasPrefixASCII(raw, "/etc/") || sliceHasPrefixASCII(raw, "/root/.ssh/") || sliceHasPrefixASCII(raw, "/var/spool/cron/")) {
-			return scalarProof{ClassPathTraversal, "multipart_absolute_system_path"}
-		}
-		return scalarProof{}
-	}
-	lastExt := base[lastDot+1:]
-	isExecLast := isExecExt(lastExt)
-	hasInnerDot := !hasScheme && findByte(base[:lastDot], '.') > 0
-	isSafeLast := false
-	if !isExecLast && (hasInnerDot || fromMultipartFilename && len(raw) >= 6 && raw[0] == '/') {
-		isSafeLast = isSafeTailExt(lastExt)
-	}
-	if !isExecLast && !isSafeLast {
-		if fromMultipartFilename && len(raw) >= 6 && raw[0] == '/' &&
-			(sliceHasPrefixASCII(raw, "/etc/") || sliceHasPrefixASCII(raw, "/root/.ssh/") || sliceHasPrefixASCII(raw, "/var/spool/cron/")) {
-			return scalarProof{ClassPathTraversal, "multipart_absolute_system_path"}
-		}
-		return scalarProof{}
-	}
-
-	// 9. Double extension on basename (stem.execExt.safeExt or stem.mediaExt.execExt)
-	if hasInnerDot {
-		if fam := doubleExtensionFamily(base); fam != "" {
-			return scalarProof{fam, "double_extension_upload"}
-		}
-	}
-
-	// 10. Alternate standalone PHP/ASP interpreter extensions (.phar -> CodeWebShell, .phtml/.php3..8/.asa/.cer -> FileUpload)
-	if !hasScheme && isExecLast && isAltStandaloneExecExt(lastExt) {
-		if eqFoldASCII(lastExt, "phar") {
-			return scalarProof{ClassCodeWebShell, "phar_extension_upload"}
-		}
-		return scalarProof{ClassFileUpload, "alt_script_extension"}
-	}
-
-	// 11. Primary server script placed inside upload/ or uploads/ directory
-	if isExecLast && isPrimaryScriptExt(lastExt) && hasUploadDirSegment(pathPart) {
-		if eqFoldASCII(lastExt, "asp") || eqFoldASCII(lastExt, "aspx") || eqFoldASCII(lastExt, "ashx") || eqFoldASCII(lastExt, "asmx") {
-			return scalarProof{ClassCodeWebShell, "uploaded_script_path"}
-		}
-		return scalarProof{ClassFileUpload, "uploaded_script_path"}
-	}
-
-	// 12. Multipart Content-Disposition filename explicitly uploading binary executable or absolute system config/cron drop
-	if fromMultipartFilename && len(raw) >= 6 && raw[0] == '/' &&
-		(sliceHasPrefixASCII(raw, "/etc/") || sliceHasPrefixASCII(raw, "/root/.ssh/") || sliceHasPrefixASCII(raw, "/var/spool/cron/")) {
-		return scalarProof{ClassPathTraversal, "multipart_absolute_system_path"}
-	}
-	if fromMultipartFilename && isExecLast {
-		if eqFoldASCII(lastExt, "exe") || eqFoldASCII(lastExt, "war") || eqFoldASCII(lastExt, "dll") ||
-			eqFoldASCII(lastExt, "bat") || eqFoldASCII(lastExt, "cmd") || eqFoldASCII(lastExt, "msi") {
-			return scalarProof{ClassFileUpload, "multipart_binary_executable"}
-		}
-	}
-	return scalarProof{}
+	return filenamePath(raw, fromMultipartFilename, m)
 }
 
 func seekNulToken(b []byte, m *[4]uint64) (int, int) {
@@ -801,15 +565,6 @@ func seekNulToken(b []byte, m *[4]uint64) (int, int) {
 	return -1, 0
 }
 
-func isDotAlnumSlice(b []byte) bool {
-	for _, c := range b {
-		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '.' {
-			return false
-		}
-	}
-	return len(b) > 0
-}
-
 func isStreamSuffixBytes(b []byte) bool {
 	for _, c := range b {
 		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '.' && c != '_' && c != '-' && c != '$' {
@@ -834,27 +589,6 @@ func uploadPathAlphabet(m *[4]uint64) bool {
 	return m[0]&^low == 0 && m[1]&^high == 0 && m[2]|m[3] == 0
 }
 
-func isURLPathTokenBytes(b []byte) bool {
-	for _, c := range b {
-		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '.' && c != '_' && c != '-' && c != '/' && c != '%' && c != '~' {
-			return false
-		}
-	}
-	return len(b) > 0
-}
-
-func isUTF8PathTokenBytes(b []byte) bool {
-	for _, c := range b {
-		if c >= 0x80 {
-			continue
-		}
-		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '.' && c != '_' && c != '-' && c != '/' && c != '%' && c != '~' {
-			return false
-		}
-	}
-	return len(b) > 0
-}
-
 func trimTrailingUploadChars(b []byte) ([]byte, bool) {
 	out := b
 	trimmed := false
@@ -875,128 +609,45 @@ func trimTrailingUploadChars(b []byte) ([]byte, bool) {
 	return out, trimmed
 }
 
-func countSingleCharDirSegments(b []byte) int {
-	count := 0
-	rem := b
-	for len(rem) > 0 {
-		seg, tail, hasSlash := takeOperand(rem, '/')
-		if !hasSlash {
-			break
+var (
+	uploadDoubleFilenameSep = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i:["']; ?filename=|%22%3b(?:%20)?filename%3d)`,
+		}, 256)
+		if err != nil {
+			panic(err)
 		}
-		if len(seg) == 1 {
-			count++
+		return c
+	}()
+	uploadExecHandlerPrefix = func() *ragel.ASCIIClassifier {
+		c, err := ragel.CompileASCIIClassifier([]string{
+			`(?i:application/x-httpd-(?:php|lsphp|cgi)|x-httpd-(?:php|lsphp)|application/x-php|cgi-script|php-script)`,
+		}, 256)
+		if err != nil {
+			panic(err)
 		}
-		rem = tail
-	}
-	return count
-}
-
-func hasUploadDirSegment(pathPart []byte) bool {
-	rem := pathPart
-	sawFiles := false
-	for len(rem) > 0 {
-		seg, tail, hasSlash := takeOperand(rem, '/')
-		if !hasSlash {
-			break
-		}
-		if eqFoldASCII(seg, "upload") || eqFoldASCII(seg, "uploads") || (sawFiles && eqFoldASCII(seg, "tmp")) {
-			return true
-		}
-		if eqFoldASCII(seg, "files") {
-			sawFiles = true
-		}
-		rem = tail
-	}
-	return false
-}
-
-func uploadRequestPathProof(rawPath []byte) scalarProof {
-	if len(rawPath) < 10 || len(rawPath) > 512 || rawPath[0] != '/' {
-		return scalarProof{}
-	}
-	pathPart := rawPath
-	if q := findByte(pathPart, '?'); q >= 0 {
-		pathPart = pathPart[:q]
-	}
-	// Require at least two directory separators so root endpoints like /upload.php are never matched.
-	firstSlash := findByte(pathPart[1:], '/')
-	if firstSlash < 0 {
-		return scalarProof{}
-	}
-	if sliceHasPrefixASCII(pathPart, "/http://") || sliceHasPrefixASCII(pathPart, "/https://") {
-		pathPart = pathPart[1:]
-	}
-	if !hasUploadDirSegment(pathPart) {
-		return scalarProof{}
-	}
-	return uploadFilenameProof(pathPart, false)
-}
-
-func doubleExtensionFamily(base []byte) string {
-	d1 := findByte(base, '.')
-	if d1 <= 0 || findByte(base[d1+1:], '.') <= 0 {
-		return ""
-	}
-	var parts [16][]byte
-	n := 0
-	rem := base
-	for len(rem) > 0 && n < len(parts) {
-		seg, tail, ok := takeOperand(rem, '.')
-		if len(seg) == 0 {
-			return ""
-		}
-		for _, c := range seg {
-			if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' && c != '-' {
-				return ""
-			}
-		}
-		parts[n] = seg
-		n++
-		if !ok {
-			rem = nil
-			break
-		}
-		rem = tail
-	}
-	if n < 3 || len(rem) != 0 {
-		return ""
-	}
-	for i := 1; i <= n-2; i++ {
-		mid := parts[i]
-		if isExecExt(mid) || eqFoldASCII(mid, "htaccess") || eqFoldASCII(mid, "inc") {
-			allSafe := true
-			for j := i + 1; j < n; j++ {
-				if !isSafeTailExt(parts[j]) {
-					allSafe = false
-					break
-				}
-			}
-			if allSafe {
-				if i == n-2 && eqFoldASCII(mid, "jspx") && eqFoldASCII(parts[n-1], "jsp") {
-					return ClassCodeWebShell
-				}
-				return ClassFileUpload
-			}
-		}
-	}
-	prevExt, lastExt := parts[n-2], parts[n-1]
-	if isMediaBeforeExecExt(prevExt) && isExecExt(lastExt) {
-		return ClassFileUpload
-	}
-	return ""
-}
+		return c
+	}()
+)
 
 func isExecHandlerToken(tok []byte) bool {
-	for _, h := range [...]string{
-		"application/x-httpd-php", "x-httpd-php", "application/x-php",
-		"application/x-httpd-lsphp", "x-httpd-lsphp",
-		"application/x-httpd-cgi", "cgi-script", "php-script",
-	} {
-		if sliceHasPrefixASCII(tok, h) {
-			return true
+	bits, _ := uploadExecHandlerPrefix.LongestPrefix(tok)
+	return bits != 0
+}
+
+func matchMultibyteQuoteSepLen(b []byte) int {
+	if len(b) >= 2 && (b[0] == 0xbf || b[0] == 0xdf) && b[1] == '\'' {
+		return 2
+	}
+	if len(b) >= 4 && b[0] == '%' {
+		if sliceHasPrefixASCII(b, "%bf%27") || sliceHasPrefixASCII(b, "%df%27") || sliceHasPrefixASCII(b, "%aa%27") {
+			return 6
+		}
+		if sliceHasPrefixASCII(b, "%bf'") || sliceHasPrefixASCII(b, "%df'") {
+			return 4
 		}
 	}
-	return false
+	return 0
 }
 
 func nextWSField(b []byte) (tok, rest []byte) {
@@ -1025,10 +676,6 @@ func uploadConfigProof(raw []byte) scalarProof {
 
 func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 	return literalEvidence{}.uploadConfig(raw, m)
-}
-
-func uploadConfigTokens(raw []byte, m *[4]uint64, records scalarFacts) scalarProof {
-	return literalEvidence{}.uploadConfigWithTokens(raw, m, records)
 }
 
 func (facts literalEvidence) uploadConfig(raw []byte, m *[4]uint64) scalarProof {
@@ -1109,8 +756,8 @@ func (facts literalEvidence) uploadConfigWithTokens(raw []byte, m *[4]uint64, re
 	}
 
 	// 2. PHP .user.ini / .htaccess runtime directives (preserving morpheme_mapping_test fixtures)
-	if (maskHas(m, '=') || maskLetter(m, 'p') && maskLetter(m, 'h') && m[0]&(1<<' '|1<<'\t') != 0) &&
-		facts.contains(raw, 1<<factConfig) &&
+	if maskHas(m, '_') && (maskHas(m, '=') || maskLetter(m, 'p') && maskLetter(m, 'h') && m[0]&(1<<' '|1<<'\t') != 0) &&
+		facts.containsMasked(raw, m, 1<<factConfig) &&
 		!vetoed() &&
 		!hasToken(raw, "/opt/demo/calendar.inc") && !hasToken(raw, "/opt/locale/calendar.inc") {
 		rem := raw
@@ -1124,43 +771,48 @@ func (facts literalEvidence) uploadConfigWithTokens(raw []byte, m *[4]uint64, re
 			isPHPDirective := sliceHasPrefixASCII(line, "php_value ") || sliceHasPrefixASCII(line, "php_value\t") ||
 				sliceHasPrefixASCII(line, "php_admin_value ") || sliceHasPrefixASCII(line, "php_admin_value\t") ||
 				sliceHasPrefixASCII(line, "php_flag ") || sliceHasPrefixASCII(line, "php_admin_flag ")
-			for _, key := range [...]string{"auto_prepend_file", "auto_append_file", "allow_url_include", "open_basedir", "include_path"} {
-				if kidx := seekToken(line, key); kidx >= 0 {
-					if kidx > 0 && isIdentByteASCII(line[kidx-1]) {
-						continue
-					}
-					afterKey := line[kidx+len(key):]
-					val := trimScalar(afterKey)
-					if len(val) > 0 && val[0] == '=' {
-						val = trimScalar(val[1:])
-					} else if isPHPDirective && len(afterKey) > 0 && (afterKey[0] == ' ' || afterKey[0] == '\t') {
-						val, _ = nextWSField(afterKey)
-					} else {
-						continue
-					}
-					val = stripOuterQuotes(val)
-					if len(val) == 0 {
-						continue
-					}
-					switch key {
-					case "auto_prepend_file", "auto_append_file":
-						if !eqFoldASCII(val, "off") && !eqFoldASCII(val, "none") &&
-							!eqFoldASCII(val, "0") && !eqFoldASCII(val, "false") && !eqFoldASCII(val, "null") {
-							return scalarProof{ClassFileUpload, "user_ini_auto_prepend"}
-						}
-					case "allow_url_include":
-						if eqFoldASCII(val, "1") || eqFoldASCII(val, "on") || eqFoldASCII(val, "true") {
-							return scalarProof{ClassFileUpload, "user_ini_url_include"}
-						}
-					case "open_basedir":
-						if eqFoldASCII(val, "none") || eqFoldASCII(val, "/") || hasToken(val, "..") {
-							return scalarProof{ClassFileUpload, "user_ini_open_basedir"}
-						}
-					case "include_path":
-						if isPHPDirective || hasToken(val, "/tmp") || hasToken(val, "..") {
-							return scalarProof{ClassFileUpload, "htaccess_php_include_path"}
-						}
-					}
+			checkPHPIniKey := func(key string) ([]byte, bool) {
+				kidx := seekToken(line, key)
+				if kidx < 0 || (kidx > 0 && isIdentByteASCII(line[kidx-1])) {
+					return nil, false
+				}
+				afterKey := line[kidx+len(key):]
+				val := trimScalar(afterKey)
+				if len(val) > 0 && val[0] == '=' {
+					val = trimScalar(val[1:])
+				} else if isPHPDirective && len(afterKey) > 0 && (afterKey[0] == ' ' || afterKey[0] == '\t') {
+					val, _ = nextWSField(afterKey)
+				} else {
+					return nil, false
+				}
+				val = stripOuterQuotes(val)
+				return val, len(val) > 0
+			}
+			if val, ok := checkPHPIniKey("auto_prepend_file"); ok {
+				if !eqFoldASCII(val, "off") && !eqFoldASCII(val, "none") &&
+					!eqFoldASCII(val, "0") && !eqFoldASCII(val, "false") && !eqFoldASCII(val, "null") {
+					return scalarProof{ClassFileUpload, "user_ini_auto_prepend"}
+				}
+			}
+			if val, ok := checkPHPIniKey("auto_append_file"); ok {
+				if !eqFoldASCII(val, "off") && !eqFoldASCII(val, "none") &&
+					!eqFoldASCII(val, "0") && !eqFoldASCII(val, "false") && !eqFoldASCII(val, "null") {
+					return scalarProof{ClassFileUpload, "user_ini_auto_prepend"}
+				}
+			}
+			if val, ok := checkPHPIniKey("allow_url_include"); ok {
+				if eqFoldASCII(val, "1") || eqFoldASCII(val, "on") || eqFoldASCII(val, "true") {
+					return scalarProof{ClassFileUpload, "user_ini_url_include"}
+				}
+			}
+			if val, ok := checkPHPIniKey("open_basedir"); ok {
+				if eqFoldASCII(val, "none") || eqFoldASCII(val, "/") || hasToken(val, "..") {
+					return scalarProof{ClassFileUpload, "user_ini_open_basedir"}
+				}
+			}
+			if val, ok := checkPHPIniKey("include_path"); ok {
+				if isPHPDirective || hasToken(val, "/tmp") || hasToken(val, "..") {
+					return scalarProof{ClassFileUpload, "htaccess_php_include_path"}
 				}
 			}
 		}
@@ -1174,7 +826,7 @@ func (facts literalEvidence) uploadConfigWithTokens(raw []byte, m *[4]uint64, re
 
 	// 5. Nginx fastcgi_pass on image location
 	if records.has(sfFastCGI) && uploadFastCGI.possible(m) && uploadLocation.possible(m) && maskLetter(m, 'p') && maskLetter(m, 'g') &&
-		facts.contains(raw, 1<<factFastCGI|1<<factLocation|1<<factImage) {
+		facts.containsMasked(raw, m, 1<<factFastCGI|1<<factLocation|1<<factImage) {
 		if !vetoed() {
 			return scalarProof{ClassFileUpload, "nginx_image_fastcgi"}
 		}
@@ -1210,13 +862,13 @@ func (facts literalEvidence) uploadConfigWithTokens(raw []byte, m *[4]uint64, re
 	}
 
 	// 7. Binary ustar & structured archive (TAR link / ZIP overlapping / central-dir / polyglot / MIME-sniff) invariants
-	hasBinaryZIP := len(raw) >= 30 && maskLetter(m, 'p') && maskLetter(m, 'k') && m[0]&(1<<1|1<<3|1<<5) != 0
-	hasTarUstar := len(raw) >= 263 && raw[257] == 'u'
+	hasBinaryZIP := len(raw) >= 30 && maskHas(m, 'P') && maskHas(m, 'K') && m[0]&(1<<1|1<<3|1<<5) != 0
+	hasTarUstar := len(raw) >= 263 && raw[257] == 'u' && raw[258] == 's' && raw[259] == 't' && raw[260] == 'a' && raw[261] == 'r'
 	hasArchiveText := len(raw) <= 1024 && (uploadLinkname.possible(m) ||
 		maskLetter(m, 'p') && maskLetter(m, 'k') &&
 			(maskHas(m, 3) && maskHas(m, 4) || maskHas(m, '\\') && maskLetter(m, 'x') && maskHas(m, '3') && maskHas(m, '4')))
 	if (hasTarUstar || hasBinaryZIP || hasArchiveText) && !vetoed() {
-		if p := archiveStructuralProof(raw); p.family != "" {
+		if p := facts.archiveStructure(raw, m); p.family != "" {
 			return p
 		}
 	}
@@ -1418,7 +1070,23 @@ func webdavOrUploadOverrideProof(t []byte) scalarProof {
 	return scalarProof{}
 }
 
-func archiveStructuralProof(raw []byte) scalarProof {
+const (
+	archiveLink = iota
+	archiveTar
+	archiveType
+	archiveMagic
+	archiveMarker
+)
+
+var archiveTerms = compileTermGroups([][]string{
+	archiveLink:   {"linkname="},
+	archiveTar:    {"tar ", "typeflag="},
+	archiveType:   {"symlink", "hardlink", "typeflag=1", "typeflag=2"},
+	archiveMagic:  {`pk\x03\x04`, "pk\x03\x04"},
+	archiveMarker: {"mz", "../", "%pdf-", "\x89png"},
+})
+
+func (facts literalEvidence) archiveStructure(raw []byte, mask *[4]uint64) scalarProof {
 	// Binary 512-byte POSIX ustar header with typeflag '1' (hardlink) or '2' (symlink)
 	if len(raw) >= 263 && raw[257] == 'u' && raw[258] == 's' && raw[259] == 't' && raw[260] == 'a' && raw[261] == 'r' {
 		tf := raw[156]
@@ -1432,20 +1100,12 @@ func archiveStructuralProof(raw []byte) scalarProof {
 	if len(raw) > 1024 {
 		return scalarProof{}
 	}
-	// Structured TAR/PAX key=value link manifest entry (e.g. linkname=/... with typeflag=1|2 or symlink/hardlink)
-	if hasToken(raw, "linkname=") &&
-		(hasToken(raw, "tar ") || hasToken(raw, "typeflag=")) &&
-		(hasToken(raw, "symlink") || hasToken(raw, "hardlink") || hasToken(raw, "typeflag=1") || hasToken(raw, "typeflag=2")) {
+	terms := facts.maskedTerms(archiveTerms, raw, mask)
+	if terms.has(archiveLink) && terms.has(archiveTar) && terms.has(archiveType) {
 		return scalarProof{ClassFileUpload, "tar_link_upload"}
 	}
-	// Binary or hex-escaped ZIP magic polyglots (ZIP+PE, ZIP+PDF, GIF+ZIP, PNG+ZIP, ZIP+traversal)
-	hasZipMagic := hasToken(raw, `pk\x03\x04`) || hasToken(raw, "pk\x03\x04")
-	if hasZipMagic {
-		if hasToken(raw, "mz") || hasToken(raw, "../") || hasToken(raw, "%pdf-") ||
-			sliceHasPrefixASCII(raw, "gif89a") || sliceHasPrefixASCII(raw, "gif87a") ||
-			hasToken(raw, "\x89png") {
-			return scalarProof{ClassFileUpload, "zip_polyglot_upload"}
-		}
+	if terms.has(archiveMagic) && (terms.has(archiveMarker) || sliceHasPrefixASCII(raw, "gif89a") || sliceHasPrefixASCII(raw, "gif87a")) {
+		return scalarProof{ClassFileUpload, "zip_polyglot_upload"}
 	}
 	return scalarProof{}
 }
@@ -1519,15 +1179,6 @@ func binaryZIPStructuralProof(raw []byte) scalarProof {
 	return scalarProof{}
 }
 
-// uploadPartExcerptProof inspects embedded Content-Disposition / filename=... / multipart framing upload excerpts.
-func uploadPartExcerptProof(raw []byte) scalarProof {
-	return uploadPartExcerptProofMasked(raw, nil)
-}
-
-func uploadPartExcerptProofMasked(raw []byte, m *[4]uint64) scalarProof {
-	return literalEvidence{}.uploadExcerpt(raw, m)
-}
-
 func (f literalEvidence) uploadExcerpt(raw []byte, m *[4]uint64) scalarProof {
 	if len(raw) < 16 || len(raw) > 2*maxProofBytes {
 		return scalarProof{}
@@ -1585,10 +1236,6 @@ func multipartBoundaryConflict(b []byte, tokens uint64) bool {
 		}
 	}
 	return false
-}
-
-func inspectEmbeddedPartSnippet(raw []byte) scalarProof {
-	return inspectPartTokens(raw, uploadPartExcerptSet.matches(raw))
 }
 
 func inspectPartTokens(raw []byte, tokens uint64) scalarProof {
@@ -2063,20 +1710,22 @@ func decodeRFC2047FilenameStack(fn, dst []byte) ([]byte, bool) {
 }
 
 func extractHeaderContentTypeToken(head []byte) []byte {
-	for _, pat := range [...]string{"content-type:", "content-type="} {
-		if idx := seekToken(head, pat); idx >= 0 {
-			val := trimLeftWS(head[idx+len(pat):])
-			end := len(val)
-			for i, c := range val {
-				if c == ';' || c == ' ' || c == '\t' || c == '\r' || c == '\n' {
-					end = i
-					break
-				}
-			}
-			return val[:end]
+	idx := seekToken(head, "content-type:")
+	if idx < 0 {
+		idx = seekToken(head, "content-type=")
+	}
+	if idx < 0 {
+		return nil
+	}
+	val := trimLeftWS(head[idx+13:])
+	end := len(val)
+	for i, c := range val {
+		if c == ';' || c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			end = i
+			break
 		}
 	}
-	return nil
+	return val[:end]
 }
 
 // singlePercentDecodeKeepNul decodes one URL-encoding layer while preserving %00 as literal "%00"
@@ -2089,10 +1738,7 @@ func singlePercentDecodeKeepNulMask(raw []byte, queryPlus bool, dst []byte, mask
 	if cap(dst) < len(raw) || len(raw) > 3*maxProofBytes {
 		return nil, false
 	}
-	plan := uriProofPlan
-	if queryPlus {
-		plan = formProofPlan
-	}
+	plan := fieldplan.PercentDecoders().Proof(queryPlus)
 	out, ok := plan.Decode(dst, raw, mask)
 	if !ok {
 		return nil, false

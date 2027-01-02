@@ -26,28 +26,21 @@ func (m *docContextModule) catalogText(b *ragel.Builder) {
 	))
 	b.OnMatch(trigger, func(c *ragel.ActionCtx) {
 		ms := c.MatchStart()
-		buf := c.TrackBytes()
-		if ms < 5 || ms > maxTitlePrefix || len(buf) > 1024 {
+		if ms < 5 || ms > maxTitlePrefix || c.TrackLen() > 1024 {
 			return
 		}
-		g := numberedTitles{flag: f}
-		if !g.initPrefix(buf[:ms]) {
+		prefix := c.Lookbehind(ms)
+		if len(prefix) != ms {
 			return
 		}
-		prev := byte(' ')
-		for i := c.MatchEnd(); i < len(buf); i++ {
-			if !g.stepByte(buf[i], prev) {
-				return
-			}
-			prev = buf[i]
-		}
-		if c.Track() == ragel.TrackRaw {
-			if g.end != 0 && g.pos == g.end && g.number >= 3 {
-				c.SetFlag(f)
-			}
+		var probe numberedTitles
+		if !probe.initPrefix(prefix) {
 			return
 		}
 		c.EnterSubMachine(id)
+		g := c.TrackState(id).(*numberedTitles)
+		*g = probe
+		g.flag = f
 	})
 }
 

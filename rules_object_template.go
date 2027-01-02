@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 // rules_object_template.go implements bounded, zero-allocation formal grammar
 // verifiers for multi-block server-side template ASTs, XML/SOAP/WSDL/OOXML
 // protocol framing & entity semantics, and property-binding / stream-wrapper /
@@ -49,17 +51,6 @@ func isModSecOrRuleExcerptMasked(b []byte, m *[4]uint64) bool {
 	return otHas(b, "secrule ") && (otHas(b, "@rx ") || otHas(b, "@pm ") || otHas(b, "id:9"))
 }
 
-func isModSecOrRuleExcerpt(b []byte) bool {
-	return isModSecOrRuleExcerptMasked(b, nil)
-}
-
-func isDefensiveAllowlistProse(b []byte) bool {
-	return otHas(b, "allowlist") ||
-		otHas(b, "rejected before readobject") ||
-		otHas(b, "weights_only=true") ||
-		otHas(b, "safe json mode")
-}
-
 // objectTemplateScalarProof evaluates complete bounded scalar payloads across
 // multi-block SSTI, XML/SOAP/WSDL/OOXML XXE, and Deserialization grammars.
 func objectTemplateScalarProof(b []byte) scalarProof {
@@ -72,6 +63,9 @@ func objectTemplateScalarProofMasked(b []byte, m *[4]uint64) scalarProof {
 
 func (facts literalEvidence) objectTemplate(b []byte, m *[4]uint64) scalarProof {
 	b = trimScalar(b)
+	if facts.size != len(b) {
+		facts.octets = nil
+	}
 	if len(b) < 6 || len(b) > maxProofBytes {
 		return scalarProof{}
 	}
@@ -114,7 +108,7 @@ func verifyStoredProcedureCommandCall(b []byte) string {
 		return ""
 	}
 	proc := trimScalar(b[5:openIdx])
-	if !nativeName(proc) {
+	if !fieldplan.TokenUnit(proc).HasAny(fieldplan.UnitNativeName) {
 		return ""
 	}
 	arg := trimScalar(b[openIdx+1 : len(b)-1])
@@ -210,7 +204,7 @@ func objectTemplateSSTIProof(b []byte) string {
 			return "ognl_context_eval"
 		}
 		if len(inner) >= 6 && inner[0] == '(' && inner[1] == '#' && inner[len(inner)-1] == ')' {
-			if lhs, rhs, eq := takeOperand(inner[2:len(inner)-1], '='); eq && nativeName(trimScalar(lhs)) && len(trimScalar(rhs)) > 0 {
+			if lhs, rhs, eq := takeOperand(inner[2:len(inner)-1], '='); eq && fieldplan.TokenUnit(trimScalar(lhs)).HasAny(fieldplan.UnitNativeName) && len(trimScalar(rhs)) > 0 {
 				return "ognl_context_var_assign"
 			}
 		}
@@ -303,7 +297,7 @@ func verifyFreeMarkerRangeLoop(b []byte) bool {
 		return false
 	}
 	rhs = rhs[1:]
-	if !decimalWord(trimScalar(lhs)) || !decimalWord(trimScalar(rhs)) {
+	if !fieldplan.TokenUnit(trimScalar(lhs)).HasAny(fieldplan.UnitDecimal) || !fieldplan.TokenUnit(trimScalar(rhs)).HasAny(fieldplan.UnitDecimal) {
 		return false
 	}
 	loopVar := trimScalar(b[asIdx+4 : gtIdx])
@@ -323,7 +317,7 @@ func verifyVelocityDirectiveOrReflection(b []byte) string {
 	// `#[[$ident]]#` Velocity unparsed literal escape probe
 	if len(b) >= 8 && sliceHasPrefixASCII(b, "#[[$") && sliceHasSuffixASCII(b, "]]#") {
 		inner := b[4 : len(b)-3]
-		if nativeName(inner) {
+		if fieldplan.TokenUnit(inner).HasAny(fieldplan.UnitNativeName) {
 			return "velocity_literal_probe"
 		}
 	}
@@ -333,7 +327,7 @@ func verifyVelocityDirectiveOrReflection(b []byte) string {
 		if openIdx > 0 {
 			rest := trimScalar(b[openIdx+1:])
 			if len(rest) > 4 && rest[0] == '$' {
-				if lhs, rhs, eq := takeOperand(rest, '='); eq && nativeName(trimScalar(lhs[1:])) {
+				if lhs, rhs, eq := takeOperand(rest, '='); eq && fieldplan.TokenUnit(trimScalar(lhs[1:])).HasAny(fieldplan.UnitNativeName) {
 					if otHas(rhs, "$class.") || otHas(rhs, ".forname(") ||
 						otHas(rhs, ".getruntime(") || otHas(rhs, ".exec(") || otHas(rhs, ".getclass(") {
 						return "velocity_set_eval"
@@ -356,7 +350,7 @@ func verifyVelocityDirectiveOrReflection(b []byte) string {
 	}
 	// OGNL `#<ident> = '<shellOp>'` context variable assignment
 	if b[0] == '#' && len(b) >= 8 && isASCIIAlphaByte(b[1]) {
-		if lhs, rhs, eq := takeOperand(b[1:], '='); eq && nativeName(trimScalar(lhs)) {
+		if lhs, rhs, eq := takeOperand(b[1:], '='); eq && fieldplan.TokenUnit(trimScalar(lhs)).HasAny(fieldplan.UnitNativeName) {
 			rhs = trimScalar(rhs)
 			if len(rhs) >= 4 && (rhs[0] == '\'' || rhs[0] == '"') && rhs[len(rhs)-1] == rhs[0] && explicitShellBody(rhs[1:len(rhs)-1]) {
 				return "ognl_context_command_assign"
@@ -370,7 +364,7 @@ func verifyVelocityDirectiveOrReflection(b []byte) string {
 		closeBr := findByte(b, ']')
 		if inIdx > 8 && openBr > inIdx && closeBr > openBr+1 && closeBr+1 < len(b) && b[closeBr+1] == ')' {
 			body := trimScalar(b[closeBr+2 : len(b)-4])
-			if len(body) >= 2 && body[0] == '$' && nativeName(body[1:]) {
+			if len(body) >= 2 && body[0] == '$' && fieldplan.TokenUnit(body[1:]).HasAny(fieldplan.UnitNativeName) {
 				return "velocity_foreach_probe"
 			}
 			if sliceHasPrefixASCII(body, "#set(") && otHas(body, ".class") {
@@ -419,7 +413,7 @@ func verifyGroovyStandaloneExec(b []byte) string {
 		if eqIdx > 4 && semiIdx > eqIdx+4 {
 			varName := trimScalar(b[4:eqIdx])
 			lit := trimScalar(b[eqIdx+1 : semiIdx])
-			if nativeName(varName) && len(lit) >= 4 && (lit[0] == '"' || lit[0] == '\'') && lit[len(lit)-1] == lit[0] && explicitShellBody(lit[1:len(lit)-1]) {
+			if fieldplan.TokenUnit(varName).HasAny(fieldplan.UnitNativeName) && len(lit) >= 4 && (lit[0] == '"' || lit[0] == '\'') && lit[len(lit)-1] == lit[0] && explicitShellBody(lit[1:len(lit)-1]) {
 				return "groovy_interpolated_execute"
 			}
 		}
@@ -708,7 +702,7 @@ func verifySOAPHeaderInjectionBlock(raw []byte) bool {
 					return true
 				}
 			case eqFoldASCII(key, "content-length"):
-				if decimalWord(val) && len(val) <= 6 {
+				if fieldplan.TokenUnit(val).HasAny(fieldplan.UnitDecimal) && len(val) <= 6 {
 					n := 0
 					for _, c := range val {
 						n = n*10 + int(c-'0')
@@ -819,37 +813,6 @@ func verifyMultipartRelatedSOAP(raw []byte) string {
 		}
 	}
 	return ""
-}
-
-// utf16XMLDTDProof detects UTF-16LE/BE NUL-interleaved XML documents carrying
-// external DTD/ENTITY declarations (`<\x00?\x00x\x00m\x00l...<!ENTITY...SYSTEM...`).
-func utf16XMLDTDProof(raw []byte) scalarProof {
-	if len(raw) < 32 || len(raw) > 2*maxProofBytes {
-		return scalarProof{}
-	}
-	// Verify interleaved NUL UTF-16 ASCII pattern on at least 16 characters
-	var compact [maxProofBytes]byte
-	n, nuls := 0, 0
-	for i := 0; i < len(raw) && n < len(compact); i++ {
-		if raw[i] == 0 {
-			nuls++
-			continue
-		}
-		compact[n] = raw[i]
-		n++
-	}
-	if nuls < 12 || n < 20 || nuls*2 < n {
-		return scalarProof{}
-	}
-	view := trimScalar(compact[:n])
-	if len(view) < 20 || view[0] != '<' {
-		return scalarProof{}
-	}
-	if (otHas(view, "<!doctype") || otHas(view, "<!entity")) &&
-		(otHas(view, "system") || otHas(view, "public")) {
-		return scalarProof{ClassXXE, "xxe_utf16_dtd_entity"}
-	}
-	return scalarProof{}
 }
 
 // ---------------------------------------------------------------------------
@@ -990,7 +953,7 @@ func escapedPickleOrNestedMaskPossible(m *[4]uint64) bool {
 	return false
 }
 
-func deserLitPreGate(b []byte, m *[4]uint64) bool {
+func (facts literalEvidence) deserLitPreGate(b []byte, m *[4]uint64) bool {
 	if m == nil {
 		return true
 	}
@@ -1042,53 +1005,7 @@ func deserLitPreGate(b []byte, m *[4]uint64) bool {
 	if m0&(uint64(1)<<'+') != 0 && (low1&chanServLettersMask) == chanServLettersMask {
 		return true
 	}
-	if (low1&ysoserialLettersMask) == ysoserialLettersMask && hasYsoserialFast(b) {
-		return true
-	}
-	if m0&(uint64(1)<<'(') != 0 {
-		for pos := 0; pos < len(b); {
-			idx := findByte(b[pos:], '(')
-			if idx < 0 {
-				break
-			}
-			p := pos + idx
-			if p >= 9 {
-				c1, c2 := b[p-1]|32, b[p-2]|32
-				switch c1 {
-				case 'd':
-					if c2 == 'a' || c2 == 'e' {
-						return true
-					}
-				case 'e':
-					if c2 == 'z' {
-						return true
-					}
-				case 'g':
-					if c2 == 'n' {
-						return true
-					}
-				case 'l':
-					if c2 == 'm' || c2 == 'e' {
-						return true
-					}
-				case 'm':
-					if c2 == 'a' {
-						return true
-					}
-				case 'n':
-					if c2 == 'o' {
-						return true
-					}
-				case 't':
-					if c2 == 'c' {
-						return true
-					}
-				}
-			}
-			pos = p + 1
-		}
-	}
-	return false
+	return facts.objectBoundary(b, (low1&ysoserialLettersMask) == ysoserialLettersMask, m0&(uint64(1)<<'(') != 0)
 }
 
 const spring4ShellLettersMask = (uint64(1) << ('c' - 64)) | (uint64(1) << ('l' - 64)) |
@@ -1150,42 +1067,6 @@ func rmiDGCMaskPossible(m *[4]uint64) bool {
 			(low1&rmiHandlerLettersMask) == rmiHandlerLettersMask)
 }
 
-func hasYsoserialFast(b []byte) bool {
-	for pos := 0; pos+10 <= len(b); {
-		i1 := findByte(b[pos:], 'y')
-		i2 := findByte(b[pos:], 'Y')
-		var idx int
-		if i1 >= 0 && (i2 < 0 || i1 < i2) {
-			idx = i1
-		} else if i2 >= 0 {
-			idx = i2
-		} else {
-			return false
-		}
-		p := pos + idx
-		if p+10 <= len(b) && (b[p+1]|32) == 's' && sliceHasPrefixASCII(b[p:], "ysoserial") {
-			return true
-		}
-		pos = p + 1
-	}
-	return false
-}
-
-func hasDotMarshalLoadFast(b []byte) bool {
-	for pos := 7; pos+5 <= len(b); {
-		idx := findByte(b[pos:], '.')
-		if idx < 0 {
-			return false
-		}
-		p := pos + idx
-		if p >= 7 && p+5 <= len(b) && (b[p+1]|32) == 'l' && sliceHasPrefixASCII(b[p-7:], "marshal.load") {
-			return true
-		}
-		pos = p + 1
-	}
-	return false
-}
-
 func marshalBareMaskPossible(m *[4]uint64) bool {
 	if m == nil {
 		return true
@@ -1208,18 +1089,10 @@ func phpSerializeHandlerMaskPossible(m *[4]uint64) bool {
 	return maskHas(m, '|') && maskHas(m, ':') && maskHas(m, '.') && maskHas(m, '_')
 }
 
-func objectTemplateDeserProof(b []byte) string {
-	return objectTemplateDeserProofMasked(b, nil)
-}
-
-func objectTemplateDeserProofMasked(b []byte, m *[4]uint64) string {
-	return literalEvidence{}.objectDeser(b, m)
-}
-
 func (facts literalEvidence) objectDeser(b []byte, m *[4]uint64) string {
 	c0 := b[0] | 32
 	var hits uint64
-	if deserLitPreGate(b, m) {
+	if facts.deserLitPreGate(b, m) {
 		hits = facts.objectHits(b, m)
 	}
 
@@ -1229,7 +1102,7 @@ func (facts literalEvidence) objectDeser(b []byte, m *[4]uint64) string {
 	}
 
 	// 3a. Spring4Shell Java BeanWrapper ClassLoader property-binding path
-	if len(b) >= 24 && spring4ShellMaskPossible(m) && facts.classBinding(b) {
+	if len(b) >= 24 && spring4ShellMaskPossible(m) && facts.classBindingMasked(b, m) {
 		return "spring4shell_classloader_binding"
 	}
 
@@ -1262,7 +1135,7 @@ func (facts literalEvidence) objectDeser(b []byte, m *[4]uint64) string {
 		(c0 == 'y' && len(b) >= 24 && (b[1]|32) == 'w') ||
 		(len(b) >= 28 && hessianMaskPossible(m)) ||
 		hits&(1<<deserBitNestedJSON) != 0 {
-		if chain := facts.escapedRecord(b, m); chain != "" {
+		if chain := facts.recordLabel(b, m); chain != "" {
 			return chain
 		}
 	}
@@ -1273,10 +1146,10 @@ func (facts literalEvidence) objectDeser(b []byte, m *[4]uint64) string {
 			return chain
 		}
 	}
-	if len(b) >= 24 && rmiDGCMaskPossible(m) && facts.contains(b, 1<<factRMI|1<<factRMISink) {
+	if len(b) >= 24 && rmiDGCMaskPossible(m) && facts.containsMasked(b, m, 1<<factRMI|1<<factRMISink) {
 		return "java_rmi_dgc_deserialization"
 	}
-	if len(b) >= 15 && marshalBareMaskPossible(m) && hasDotMarshalLoadFast(b) &&
+	if len(b) >= 15 && marshalBareMaskPossible(m) && facts.marshalToken(b) &&
 		(otHas(b, "\\x04\\x08") || otHas(b, "bah")) {
 		return "ruby_marshal_load_gadget"
 	}
@@ -1292,25 +1165,6 @@ func (facts literalEvidence) objectDeser(b []byte, m *[4]uint64) string {
 	}
 
 	return ""
-}
-
-// payloadRawPercentDeserProof detects percent-encoded serialization headers (`O%3A<len>%3A%22...`,
-// `rO0AB...%3D`) in unframed `payload` mode where URL-encoding is not an HTTP transport layer.
-func payloadRawPercentDeserProof(raw []byte) scalarProof {
-	b := trimScalar(raw)
-	if len(b) < 16 || len(b) > 512 {
-		return scalarProof{}
-	}
-	if (sliceHasPrefixASCII(b, "o%3a") && otHas(b, "%22")) ||
-		(sliceHasPrefixASCII(b, "ro0ab") && otHas(b, "%3d")) {
-		var dst [512]byte
-		if dec, ok := singlePercentDecodeUTF8(b, false, dst[:0]); ok && len(dec) < len(b) {
-			if cm, _ := inspectDeserializationAndClassical(dec, "", false); cm.serialized != 0 {
-				return scalarProof{ClassDeserialization, "url_encoded_serialized_payload"}
-			}
-		}
-	}
-	return scalarProof{}
 }
 
 func verifyObfuscatedSerializationHeader(b []byte) string {
@@ -1503,7 +1357,7 @@ func verifyPHPIndexedCommandVector(b []byte) bool {
 	if explicitShellBody(vals[0]) {
 		return true
 	}
-	if tool := endpointTool(vals[0]); tool != "" && networkOperand(tool, vals[1]) {
+	if tool := fieldplan.IdentifyProgram(vals[0]).Dialect; tool != "" && networkOperand(tool, vals[1]) {
 		return true
 	}
 	return false
@@ -1535,118 +1389,15 @@ func verifyPercentUTF16Template(b []byte) bool {
 	return role != ""
 }
 
-func binaryNulDeserProof(raw []byte) scalarProof {
-	if len(raw) < 12 || len(raw) > maxProofBytes {
-		return scalarProof{}
-	}
-	// Ruby Marshal 4.8 binary header (0x04 0x08 + object/module type tag + embedded NUL frame)
-	if raw[0] == 0x04 && raw[1] == 0x08 &&
-		(raw[2] == 'o' || raw[2] == 'u' || raw[2] == 'U' || raw[2] == 'C' || raw[2] == 'e' || raw[2] == 'm' || raw[2] == 'M') {
-		return scalarProof{ClassDeserialization, "ruby_marshal_binary_stream"}
-	}
-	// Caucho Hessian 1.0 binary call header ('c' 0x00 0x0c / 'c' 0x01 0x00 / 'c' 0x02 0x00)
-	if raw[0] == 'c' && (raw[1] == 0x00 || raw[1] == 0x01 || raw[1] == 0x02) && otHas(raw, "hessian") {
-		return scalarProof{ClassDeserialization, "java_hessian_gadget_rpc"}
-	}
-	// Pickle v4 FRAME binary header (0x80 0x04 0x95 0x00...) with os.system
-	if raw[0] == 0x80 && raw[1] >= 1 && raw[1] <= 5 && otHas(raw, "os.system") {
-		return scalarProof{ClassDeserialization, "python_pickle_frame_descriptor"}
-	}
-	return scalarProof{}
-}
-
-func verifyEscapedPickleOrNestedDeser(b []byte) string {
-	return verifyEscapedPickleOrNestedDeserMasked(b, nil)
-}
-
-func verifyEscapedPickleOrNestedDeserMasked(b []byte, m *[4]uint64) string {
-	return literalEvidence{}.escapedRecord(b, m)
-}
-
-func (facts literalEvidence) escapedRecord(b []byte, m *[4]uint64) string {
-	var low1 uint64 = ^uint64(0)
-	if m != nil {
-		low1 = m[1] | ((m[1] & 0x07fffffe) << 32)
-	}
-	// 1. Literal-escaped Pickle v0/v4/v5 streams (`cposix\nsystem\n(S'id'\ntR.`, `Cposix\nsystem\n...b.`, `\x8c\x02os\x8c\x06system\x93...`)
-	if (m == nil || (maskHas(m, '\\') && maskHas(m, '.') &&
-		((low1&systemLettersMask) == systemLettersMask || (low1&popenLettersMask) == popenLettersMask ||
-			(low1&evalLettersMask) == evalLettersMask || (low1&subprocLettersMask) == subprocLettersMask ||
-			(low1&builtinLettersMask) == builtinLettersMask))) &&
-		findByte(b, '\\') >= 0 && findByte(b, '.') > 0 {
-		var u1 [512]byte
-		n1, _ := unescapeJSONIntoStackBufMasked(b, u1[:])
-		view := u1[:n1]
-		// If double-escaped (`\\n` -> `\n`), unescape one bounded literal layer
-		if findByte(view, '\\') >= 0 {
-			var u2 [512]byte
-			n2, _ := unescapeJSONIntoStackBufMasked(view, u2[:])
-			if n2 > 0 {
-				view = u2[:n2]
-			}
-		}
-		if findByte(view, '\n') > 0 && (otHas(view, "cos\nsystem\n") || otHas(view, "cposix\nsystem\n") ||
-			otHas(view, "csubprocess\n") || otHas(view, "c__builtin__\n") || otHas(view, "cbuiltins\n")) &&
-			(otHas(view, "r.") || otHas(view, "b.")) {
-			return "python_pickle_escaped_v0_gadget"
-		}
-		if findByte(view, 0x8c) >= 0 && findByte(view, 0x93) > 0 && (otHas(view, "system") || otHas(view, "eval") || otHas(view, "popen")) {
-			return "python_pickle_escaped_v4_gadget"
-		}
-		if len(view) >= 12 && view[0] == 0x80 && view[1] >= 1 && view[1] <= 5 && otHas(view, "os.system") {
-			return "python_pickle_escaped_frame_gadget"
-		}
-	}
-	// 2. Binary/UTF-8 Pickle v4 header `\x80\x04\x95` (`0x80 0x04 0x95` or `0xc2 0x80 0x04 0xc2 0x95`) with pickle reduce
-	if ((b[0] == 0x80 && b[1] == 0x04 && b[2] == 0x95) || (len(b) > 5 && b[0] == 0xc2 && b[1] == 0x80 && b[2] == 0x04 && b[3] == 0xc2 && b[4] == 0x95)) &&
-		otHas(b, "pickle") && otHas(b, "reduce") {
-		return "python_pickle_frame_descriptor"
-	}
-	// 3. Caucho Hessian 1.0 stream header (`caucho Hessian 1.0` + `PriorityQueue`/`HashMap`)
-	if hessianMaskPossible(m) && facts.contains(b, 1<<factHessian|1<<factMap) {
-		return "java_hessian_1_gadget"
-	}
-	// 4. Nested JSON string or leading token wrapping Base64 Pickle (`gASV...`) or PHP `stdClass` carrying shell `cmd`
-	if sliceHasPrefixASCII(b, "gasv") {
-		end := 0
-		for end < len(b) && (isBase64AlphaNum(b[end]) || b[end] == '+' || b[end] == '/' || b[end] == '=') {
-			end++
-		}
-		if end >= 16 {
-			if _, _, threat := peelCleanBase64Deser(b[:end]); threat {
-				return "python_pickle_base64_gadget"
-			}
-		}
-	}
-	if b[0] == '{' && b[len(b)-1] == '}' {
-		if (low1 & gasvLettersMask) == gasvLettersMask {
-			if idx := otIndexAt(b, "\"gasv"); idx > 0 {
-				rest := b[idx+1:]
-				if q := findByte(rest, '"'); q >= 16 {
-					if _, _, threat := peelCleanBase64Deser(rest[:q]); threat {
-						return "nested_json_pickle_stream"
-					}
-				}
-			}
-		}
-		if (low1 & stdclassLettersMask) == stdclassLettersMask {
-			if otHas(b, "o:8:\\\"stdclass\\\"") && (otHas(b, "\\\"cmd\\\"") || otHas(b, "\\\\\\\"cmd\\\\\\\"")) && otHas(b, "id") {
-				return "nested_json_php_object_cmd"
-			}
-		}
-	}
-	// 5. Base64-encoded ASCII hex Java stream (`YWNlZDAwMDU...` -> `aced0005737200...`)
-	if sliceHasPrefixASCII(b, "ywnlzdawwdu") && len(b) >= 24 {
-		return "base64_hex_java_serialization_stream"
-	}
-	return ""
-}
-
 func (facts literalEvidence) classBinding(b []byte) bool {
-	if !facts.contains(b, 1<<factClassLoader) {
+	return facts.classBindingMasked(b, nil)
+}
+
+func (facts literalEvidence) classBindingMasked(b []byte, m *[4]uint64) bool {
+	if !facts.containsMasked(b, m, 1<<factClassLoader) {
 		return false
 	}
-	if facts.contains(b, 1<<factClassBinding) {
+	if facts.containsMasked(b, m, 1<<factClassBinding) {
 		return true
 	}
 	if otHas(b, "\\u002e") || otHas(b, "%2e") || otHas(b, "%25") {

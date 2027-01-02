@@ -187,9 +187,9 @@ func (x *InterpretationVector) projectGroups(view *ragel.FieldView, plan interpr
 	}
 }
 
-func visitInterpretations(sc *ragel.Scratch, declared ragel.FieldEncoding, hypothesis bool, visit func(Interpretation, *ragel.FieldGrams)) {
+func visitInterpretations(storage *ragel.InterpretationStorage, facts *ragel.Interpretations, declared ragel.FieldEncoding, hypothesis bool, visit func(Interpretation, *ragel.FieldGrams)) {
 	for mode := ragel.FieldIdentity; mode <= ragel.FieldHTMLReferences; mode++ {
-		view, ok := sc.FieldView(mode)
+		view, ok := facts.Read(mode, storage)
 		if !ok {
 			continue
 		}

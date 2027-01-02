@@ -1,12 +1,14 @@
-# `secvec/morpheme` — Experimental Streaming Morpheme & Partial-AST Kernel
+# SecVec morpheme API
 
-> **Experimental Prototype (`secvec.morpheme.v1`)**
-> Designed as a zero-policy, zero-heap-allocation streaming lexical/syntactic/semantic sub-kernel ready for direct upstreaming into `github.com/yaklang/minirehs/ragel`, paired with sidecar projections (`morpheme_sidecar.go`, `morpheme_http.go`, `morpheme_learner.go`) in `secvec`.
-> Existing `PVec` (64d), `PVec2x` (128d), and `PVec4x` (256d) coordinates remain **100% unmodified**.
+The streaming implementation moved to `github.com/yaklang/minirehs/morpheme`.
+Existing callers can keep importing `github.com/yaklang/secvec/morpheme`.
+Both import paths share the same types, workspace and method set.
+The vector schema identifier stays `secvec.morpheme.v1`. Run the parser and
+reducer tests in the Minirehs module with `go test ./morpheme`.
 
 ## 1. Epistemic Stratification & Responsibility Boundary
 
-The prototype enforces a strict separation across six epistemic tiers:
+The kernel enforces a strict separation across six epistemic tiers:
 
 | Tier | Layer | Package | Responsibility |
 |---:|---|---|---|
@@ -28,13 +30,16 @@ The prototype enforces a strict separation across six epistemic tiers:
 ## 3. Reproducing Tests, Benchmarks & `B0..B6` Ablations
 
 ```sh
-# Unit, chunk-invariance, boundary, overflow, cross-mode, and PureGo/CGO parity tests
-GOWORK=off go test -tags minirehs_regions -v ./morpheme .
-CGO_ENABLED=0 GOWORK=off go test -tags minirehs_regions ./morpheme .
+# In a Go workspace containing both modules, run from the SecVec root.
+# Check the Minirehs kernel and SecVec compatibility surface side by side.
+go test github.com/yaklang/minirehs/morpheme
+CGO_ENABLED=0 go test github.com/yaklang/minirehs/morpheme
+go test -tags minirehs_regions -v ./morpheme .
+CGO_ENABLED=0 go test -tags minirehs_regions ./morpheme .
 
 # Zero-alloc, scaling linearity (64B..64KB), route comparison, and pathological benchmarks
-GOWORK=off go test -tags minirehs_regions -bench="BenchmarkMorpheme|BenchmarkSecVecB0vsB5" -benchmem ./morpheme .
+go test -tags minirehs_regions -bench="BenchmarkMorpheme|BenchmarkSecVecB0vsB5" -benchmem github.com/yaklang/minirehs/morpheme .
 
 # Full offline B0..B6 ablation, 4-route comparison, 12-axis generalization & MI/learning runner
-GOWORK=off go run -tags minirehs_regions ./cmd/secvec-morpheme-eval -out-dir ./out
+go run -tags minirehs_regions ./cmd/secvec-morpheme-eval -out-dir ./out
 ```

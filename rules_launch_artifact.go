@@ -1,10 +1,12 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/fieldplan"
+
 // A path or an executable extension alone is insufficient. Bind a
 // resource to an option that can consume that type of object. A URL in
 // a description, query string or unrelated argument is not a source.
 func nativeFile(w []byte, suffixes ...string) bool {
-	if !nativePath(w) {
+	if !fieldplan.TokenUnit(w).HasAny(fieldplan.UnitNativePath) {
 		return false
 	}
 	return fileType(w, suffixes...)
@@ -32,7 +34,7 @@ func remoteFile(w []byte, suffixes ...string) bool {
 			i++
 		}
 		host, _, slash := takeOperand(w[i:], '/')
-		if slash && len(host) <= 63 && nativeName(host) && findByte(host, '.') < 0 && host[len(host)-1] != '-' {
+		if slash && len(host) <= 63 && fieldplan.TokenUnit(host).HasAny(fieldplan.UnitNativeName) && findByte(host, '.') < 0 && host[len(host)-1] != '-' {
 			rest, ok = w[i+len(host):], true
 		}
 	}
@@ -66,27 +68,9 @@ func (a *launchArgs) downloadPipe(b []byte) bool {
 		if i == a.n-1 {
 			return remoteFile(w)
 		}
-		if len(w) < 2 || w[0] != '-' || !nativeName(w[1:]) {
+		if len(w) < 2 || w[0] != '-' || !fieldplan.TokenUnit(w[1:]).HasAny(fieldplan.UnitNativeName) {
 			return false
 		}
-	}
-	return false
-}
-
-// An ordinary scheduled task can run a script by absolute name.
-// Require a path component associated with staged input. This signal
-// never suppresses a decision in a different part of the detector.
-func stagedNativeFile(w []byte) bool {
-	i := 0
-	for j, c := range w {
-		if c != '/' && c != '\\' {
-			continue
-		}
-		dir := w[i:j]
-		if eqFoldASCII(dir, "temp") || eqFoldASCII(dir, "tmp") || eqFoldASCII(dir, "downloads") || eqFoldASCII(dir, "public") || eqFoldASCII(dir, "cache") {
-			return true
-		}
-		i = j + 1
 	}
 	return false
 }
@@ -100,16 +84,16 @@ func (a *launchArgs) artifact(w [][]byte) bool {
 	last := w[n-1]
 	switch a.name {
 	case "mshta":
-		return n == 1 && (remoteFile(last, ".hta") || stagedNativeFile(last) && nativeFile(last, ".hta"))
+		return n == 1 && (remoteFile(last, ".hta") || fieldplan.TokenPath(last).HasAll(fieldplan.UnitNativeStage|fieldplan.UnitNativePath) && fileType(last, ".hta"))
 	case "hh":
 		return n == 1 && remoteFile(last, ".chm")
 	case "script":
 		for _, x := range w[:n-1] {
-			if !operandStarts(x, "//") || !(nativeName(x[2:]) || hasPrefixFoldASCII(x, "//e:") && nativeName(x[4:])) {
+			if !operandStarts(x, "//") || !(fieldplan.TokenUnit(x[2:]).HasAny(fieldplan.UnitNativeName) || hasPrefixFoldASCII(x, "//e:") && fieldplan.TokenUnit(x[4:]).HasAny(fieldplan.UnitNativeName)) {
 				return false
 			}
 		}
-		return stagedNativeFile(last) && nativeFile(last, ".js", ".jse", ".vbs", ".vbe", ".wsf", ".wsh")
+		return fieldplan.TokenPath(last).HasAll(fieldplan.UnitNativeStage|fieldplan.UnitNativePath) && fileType(last, ".js", ".jse", ".vbs", ".vbe", ".wsf", ".wsh")
 	case "msiexec":
 		source := false
 		for i := 0; i < n; i++ {
@@ -127,7 +111,7 @@ func (a *launchArgs) artifact(w [][]byte) bool {
 		}
 		return source
 	case "certutil":
-		return n == 3 && (eq(0, "-decode") || eq(0, "-decodehex")) && (nativePath(w[1]) || nativeName(w[1])) && (nativePath(last) || nativeName(last)) && fileType(last, ".exe", ".dll", ".ps1", ".bat", ".cmd")
+		return n == 3 && (eq(0, "-decode") || eq(0, "-decodehex")) && (fieldplan.TokenUnit(w[1]).HasAny(fieldplan.UnitNativePath | fieldplan.UnitNativeName)) && (fieldplan.TokenUnit(last).HasAny(fieldplan.UnitNativePath | fieldplan.UnitNativeName)) && fileType(last, ".exe", ".dll", ".ps1", ".bat", ".cmd")
 	case "curl":
 		return n == 3 && remoteFile(w[0]) && (eq(1, "-o") || eq(1, "--output")) && nativeFile(last, ".exe", ".dll", ".ps1", ".bat", ".cmd")
 	case "bitsadmin":
@@ -135,7 +119,7 @@ func (a *launchArgs) artifact(w [][]byte) bool {
 			return false
 		}
 		for i := 2; i < n-2; i++ {
-			if eq(i, "/priority") && i+1 < n-2 && nativeName(w[i+1]) {
+			if eq(i, "/priority") && i+1 < n-2 && fieldplan.TokenUnit(w[i+1]).HasAny(fieldplan.UnitNativeName) {
 				i++
 				continue
 			}
@@ -148,7 +132,7 @@ func (a *launchArgs) artifact(w [][]byte) bool {
 		if !fileType(last, ".dll") {
 			return false
 		}
-		source := nativePath(last)
+		source := fieldplan.TokenUnit(last).HasAny(fieldplan.UnitNativePath)
 		for i, x := range w[:n-1] {
 			if remoteOption(x, "/i:", ".sct") {
 				source = true
@@ -161,27 +145,27 @@ func (a *launchArgs) artifact(w [][]byte) bool {
 		return source
 	case "rundll32":
 		dll, method, ok := takeOperand(w[0], ',')
-		if !ok || !fileType(dll, ".dll") || !nativeName(method) {
+		if !ok || !fileType(dll, ".dll") || !fieldplan.TokenUnit(method).HasAny(fieldplan.UnitNativeName) {
 			return false
 		}
 		if n == 1 {
-			return nativePath(dll) && stagedNativeFile(dll)
+			return fieldplan.TokenPath(dll).HasAll(fieldplan.UnitNativePath | fieldplan.UnitNativeStage)
 		}
 		if n == 2 {
 			path, _, _ := takeOperand(w[1], ',')
 			return nativeFile(path, ".inf") || remoteFile(path)
 		}
-		return n == 4 && decimalWord(w[1]) && nativePath(w[2]) && nativeName(w[3])
+		return n == 4 && fieldplan.TokenUnit(w[1]).HasAny(fieldplan.UnitDecimal) && fieldplan.TokenUnit(w[2]).HasAny(fieldplan.UnitNativePath) && fieldplan.TokenUnit(w[3]).HasAny(fieldplan.UnitNativeName)
 	case "pcalua":
 		return (n == 2 && eq(0, "-a") || n == 3 && eq(0, "-m") && eq(1, "-a")) && nativeFile(last, ".exe")
 	case "msbuild":
 		return n == 2 && nativeFile(w[0], ".csproj", ".proj", ".xml") && hasPrefixFoldASCII(last, "/p:") && findByte(last, '=') > 3
 	case "cdb":
-		return n == 3 && eq(0, "-cf") && nativePath(w[1]) && fileType(last, ".exe")
+		return n == 3 && eq(0, "-cf") && fieldplan.TokenUnit(w[1]).HasAny(fieldplan.UnitNativePath) && fileType(last, ".exe")
 	case "installutil":
 		return n >= 1 && nativeFile(last, ".exe", ".dll") && (n == 1 || eq(n-2, "/u"))
 	case "mavinject":
-		return n == 3 && decimalWord(w[0]) && eq(1, "/injectrunning") && nativeFile(last, ".dll")
+		return n == 3 && fieldplan.TokenUnit(w[0]).HasAny(fieldplan.UnitDecimal) && eq(1, "/injectrunning") && nativeFile(last, ".dll")
 	case "odbcconf":
 		return n == 3 && eq(0, "/a") && eq(1, "{regsvr") && last[len(last)-1] == '}' && nativeFile(last[:len(last)-1], ".dll")
 	case "xwizard":

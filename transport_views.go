@@ -116,7 +116,7 @@ func ExpandTransportViews(payload string) []TransportViewVariant {
 				break
 			}
 		}
-		if !addedMP && !strings.Contains(payload, "Content-Disposition:") {
+		if _, _, hasDisp := strings.Cut(payload, "Content-Disposition:"); !addedMP && !hasDisp {
 			add(ViewMultipartPart, "Content-Disposition: form-data; name=\"payload\"\r\n\r\n"+payload)
 		}
 	}

@@ -21,8 +21,10 @@ const (
 // when done. Concurrent callers receive ErrPayloadWorkerBusy. Workers
 // share the compiled rules and may share immutable models.
 type PayloadWorker struct {
-	state atomic.Uint32
-	ws    *embedWorkspace
+	state        atomic.Uint32
+	session      FieldSession
+	semanticRank *wholePayloadRank
+	semanticObs  payloadStructureObserver
 }
 
 func (w *PayloadWorker) enter() error {
@@ -35,28 +37,20 @@ func (w *PayloadWorker) enter() error {
 		}
 		return ErrPayloadWorkerBusy
 	}
-	if w.ws == nil {
-		sc, err := getRulesEngine().prog.NewScratch()
-		if err != nil {
-			w.state.Store(payloadReady)
-			return err
-		}
-		w.ws = &embedWorkspace{sc: sc}
-	}
 	return nil
 }
 
-// Detect runs Model.DetectPayload with this worker's workspace.
+// Detect runs Model.DetectPayload with this worker's single-pass FieldSession.
 func (w *PayloadWorker) Detect(m *Model, raw []byte) (PayloadDetection, error) {
 	if err := w.enter(); err != nil {
 		return PayloadDetection{Incomplete: true, Review: true}, err
 	}
 	defer w.state.Store(payloadReady)
-	return m.detectPayloadUsing(raw, ContentOff, nil, nil, nil, w.ws)
+	return m.detectPayloadUsing(raw, ContentOff, nil, nil, nil, &w.session)
 }
 
 // DetectSemanticResult runs Model.DetectPayloadSemanticResult using the
-// same workspace. No observation may be used after a non-nil error.
+// same FieldSession. No observation may be used after a non-nil error.
 func (w *PayloadWorker) DetectSemanticResult(m *Model, raw []byte, ranker *PayloadSemanticRankModel) (DetectionResult, PayloadSemanticRanking, error) {
 	if err := w.enter(); err != nil {
 		var r DetectionResult
@@ -66,10 +60,10 @@ func (w *PayloadWorker) DetectSemanticResult(m *Model, raw []byte, ranker *Paylo
 		return r, PayloadSemanticRanking{}, err
 	}
 	defer w.state.Store(payloadReady)
-	return m.payloadSemanticResult(raw, ranker, w.ws)
+	return m.payloadSemanticResult(raw, ranker, w)
 }
 
-// Close releases the scratch. A busy worker remains usable and must be
+// Close releases the session. A busy worker remains usable and must be
 // closed after the call in progress. Closing an idle worker is idempotent.
 func (w *PayloadWorker) Close() error {
 	if w == nil {
@@ -81,10 +75,8 @@ func (w *PayloadWorker) Close() error {
 		}
 		return ErrPayloadWorkerBusy
 	}
-	if w.ws != nil {
-		sc := w.ws.sc
-		w.ws = nil
-		return sc.Close()
-	}
+	w.session = FieldSession{}
+	w.semanticRank = nil
+	w.semanticObs = payloadStructureObserver{}
 	return nil
 }

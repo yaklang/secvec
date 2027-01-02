@@ -132,6 +132,18 @@ func (o EdgeObservation) Fields() int      { return len(o.fields) }
 func (o EdgeObservation) Incomplete() bool { return o.incomplete }
 func (o EdgeObservation) Eligible() bool   { return o.eligible > 0 }
 
+// SameEligibleFeatures compares the quantized eligible fields without
+// returning their values, field identifiers or samples. It is defined
+// only within the same edge domain. A missing field never compares equal.
+func (o EdgeObservation) SameEligibleFeatures(other EdgeObservation) bool {
+	return o.Eligible() && other.Eligible() && o.domain == other.domain && o.fields[o.eligible-1].x == other.fields[other.eligible-1].x
+}
+
+// EffectiveConfig returns a copy of the configured screening policy,
+// including the edge's selection constraints. The ranker is the shared
+// immutable default required at construction.
+func (e *HTTPEdge) EffectiveConfig() HTTPMultiConfig { return e.cfg }
+
 // DetectInto performs one detection. It does not collect training data or
 // update statistics. Only potentially eligible weak cues need a content
 // projection when an active or shadow model exists.

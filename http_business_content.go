@@ -4,8 +4,6 @@ package secvec
 
 import (
 	"math/bits"
-
-	"github.com/yaklang/minirehs/ragel"
 )
 
 // Content centers use the same width as the transport-aware centers.
@@ -170,65 +168,6 @@ func (x businessPairs) mismatch(observed businessPairs) HTTPBusinessSignals {
 	return extra
 }
 
-// Summarize the admitted field, including inexpensive scalar projections.
-// Carrier escaping contributes no feature when a single URL layer can
-// be accounted for. Never decode a second time or revisit the field.
-func businessShape(f httpParamRef, role HTTPParamRole, m *httpFieldMeta, v *PVec2x, st *ragel.StreamStats) uint16 {
-	switch {
-	case role == HTTPRoleToken || role == HTTPRoleCredential || role == HTTPRoleFile || m.fileContent || m.filename:
-		return shapeOpaque
-	case len(f.value) == 0:
-		return shapeEmpty
-	case st == nil:
-		if v[DimNumericPurity] >= .9 || m.businessScalar >= '0' && m.businessScalar <= '9' || m.businessScalar == '-' || m.businessScalar == '.' {
-			return shapeNumber
-		}
-		if v[DimNaturalTextLike] >= .5 {
-			return shapePhrase
-		}
-		return shapeWord
-	}
-	mask, n, d, a, spaces, hi, slash := &st.RawByteMask, st.BytesTotal, st.Digits, st.Alphas, st.Spaces, st.HighBytes, st.Slashes
-	if st.HasDecoded && m.layers == 1 && m.invalidEscapes == 0 && st.NormValidUTF8 && (f.loc == LocQuery || m.container == httpForm || f.loc == LocCookie || m.container == httpJSON) {
-		mask, n, d, a, spaces, hi, slash = &st.NormByteMask, st.NormLen, st.NormDigits, st.NormAlphas, st.NormSpaces, st.NormHighBytes, st.NormSlashes
-	}
-	has := func(c byte) bool { return mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
-	switch {
-	case has('<') && has('>'):
-		return shapeMarkup
-	case has('{') && has('}') || has('[') && has(']'):
-		return shapeStructured
-	case slash > 0 && (has(':') || has('?')):
-		return shapeAddress
-	case has('@') && has('.') && spaces == 0:
-		return shapeMailbox
-	case d >= 4 && has('-') && has(':'):
-		return shapeTime
-	case has('\n') || has('\r'):
-		return shapeLines
-	case spaces > 0:
-		return shapePhrase
-	case hi > 0:
-		// A change of writing system does not change a word into a
-		// new content type. Preserve standalone non-text bytes.
-		if st.ValidUTF8 && (st.NormLetterBytes > 0 || st.HighBytes > 0 && !st.HasDecoded) {
-			return shapeWord
-		}
-		return shapeUnicode
-	case d > 0 && (d == n || a == 0 && d+2 >= n && (has('.') || has('-') || has('+'))):
-		return shapeNumber
-	case a == n:
-		return shapeWord
-	case slash > 0:
-		return shapePath
-	case d+a == n:
-		return shapeAlphanumeric
-	case has('.') || has('_') || has('-'):
-		return shapeIdentifier
-	}
-	return shapeOther
-}
-
 func (o *HTTPBusinessObservation) projectContent(dst *businessVector) *businessVector {
 	*dst = businessVector{}
 	present := false
@@ -271,11 +210,7 @@ func (o *HTTPBusinessObservation) projectContent(dst *businessVector) *businessV
 	for mask := o.unpaired; mask != 0; mask &= mask - 1 {
 		dst[bizUnpaired+bits.TrailingZeros16(mask)] = 1
 	}
-	for i := bizTyped; i < bizSize; i++ {
-		if o.vector[i] > 0 {
-			dst[i] = 1
-		}
-	}
+	o.relationsInto(dst)
 	scaleBusiness(dst[:], 1)
 	return dst
 }

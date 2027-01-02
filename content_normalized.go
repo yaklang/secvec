@@ -57,25 +57,20 @@ func (v *NormalizedContentVector) Scores() (ContentScores, error) {
 	return m.predict(v[:], nil), nil
 }
 
-func describeViews(e *payloadRulesEngine, sc *ragel.Scratch, limit int, mode ContentMode) ContentViews {
-	p := ContentViews{Raw: describeContent(e, sc, limit, mode)}
-	p.captureNormalized(e, sc, limit)
-	return p
-}
-
-// No histogram, byte slice or decoder state is retained.
-func (p *ContentViews) captureNormalized(e *payloadRulesEngine, sc *ragel.Scratch, limit int) {
-	s := &sc.Stats
+func (p *ContentViews) beginNormalized(s *ragel.StreamStats, limit int) bool {
+	if s == nil {
+		return false
+	}
 	p.Incomplete = s.BytesTotal > limit
 	if !s.HasDecoded || p.Incomplete {
-		return
+		return false
 	}
 	p.Layers = s.NestedLayers
 	if s.NormLen == 0 {
-		return
+		return false
 	}
 	p.NormalizedBytes = s.NormLen
-	p.Normalized = projectNormalized(e, sc)
+	return true
 }
 
 var normalizedPresence = func() (m [11][2]uint64) {
@@ -97,8 +92,7 @@ var normalizedSymbols = func() (m [2]uint64) {
 	return
 }()
 
-func projectNormalized(e *payloadRulesEngine, sc *ragel.Scratch) (v NormalizedContentVector) {
-	s := &sc.Stats
+func projectNormalizedCounts(s *ragel.StreamStats, lex *[16]float32) (v NormalizedContentVector) {
 	n := s.NormLen
 	inv := 1 / float32(n)
 	v[0] = float32(contentLog(n+1) / 32)
@@ -107,7 +101,7 @@ func projectNormalized(e *payloadRulesEngine, sc *ragel.Scratch) (v NormalizedCo
 	v[3] = float32(s.NormDigits) * inv
 	v[4] = float32(s.NormSpaces) * inv
 	v[5] = float32(s.NormNewlines) * inv
-	contentLexical((*[16]float32)(v[6:22]), e, sc, ragel.TrackDecoded)
+	copy(v[6:22], lex[:])
 	v[22] = float32(s.NormSymbols) * inv
 	v[23] = float32(s.NormSlashes) * inv
 	v[24] = float32(s.NormHighBytes) * inv

@@ -1,12 +1,14 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/vecplan"
+)
 
-// A shell can build the word in program position from fragments. Keep
-// the role of the whole expression without expanding any environment
-// variable or guessing which executable the resulting word would name.
+var secVecTokenAssemblyPlan = vecplan.TokenAssembly()
+
 func assemblyCandidate(c *ragel.ActionCtx) bool {
-	if c.Track() == ragel.TrackBase64 || len(c.TrackBytes()) < 5 || len(c.TrackBytes()) > 512 {
+	if n := c.TrackLen(); c.Track() == ragel.TrackBase64 || n < 5 || n > 512 {
 		return false
 	}
 	m := &c.Stats().RawByteMask
@@ -22,108 +24,33 @@ func (d *docContextTrackState) commandAssembly(c *ragel.ActionCtx) {
 	if !assemblyCandidate(c) {
 		return
 	}
-	b := c.TrackBytes()
-	// Case, punctuation and quoting have meaning to the shell. Reuse
-	// the raw spelling, replaying only a complete transport escape.
-	var buf [3 * 512]byte
-	if c.Track() == ragel.TrackDecoded {
-		raw := c.RawInput()
-		if len(raw) == 0 || len(raw) > len(buf) || c.Stats().URLEncBytes == 0 || c.Stats().NestedLayers > 1 {
-			return
-		}
-		decoded, ok := singlePercentDecodeUTF8(raw, c.Stats().QueryPlusDecoded, buf[:0])
-		if !ok || len(decoded) > 512 {
-			return
-		}
-		b = decoded
-	}
-	switch assembledProgram(trimScalar(b)) {
-	case "environment_word_assembly":
+	k := secVecTokenAssemblyPlan.EvalTrack(c)
+	if k == ragel.TokenAssemblySlice {
 		c.SetFlag(d.spec.flags.sliceProgram)
-	case "escaped_native_word":
+		return
+	}
+	if escapedNativeProgramTrack(c) {
 		c.SetFlag(d.spec.flags.nativeWord)
-	case "native_program_binding":
+		return
+	}
+	if k == ragel.TokenAssemblyBinding {
 		c.SetFlag(d.spec.flags.nativeBinding)
 	}
 }
 
 func assembledProgram(b []byte) string {
-	if sliceProgram(b) {
+	b = trimScalar(b)
+	if len(b) < 4 || len(b) > 512 {
+		return ""
+	}
+	if secVecTokenAssemblyPlan.EvalSliceBytes(b) {
 		return "environment_word_assembly"
 	}
 	if escapedNativeProgram(b) {
 		return "escaped_native_word"
 	}
-	if nativeBinding(b) {
+	if secVecTokenAssemblyPlan.EvalBindingBytes(b) {
 		return "native_program_binding"
 	}
 	return ""
-}
-
-func shellEnvironment(v []byte) bool {
-	switch string(v) {
-	case "PATH", "SHELL", "HOME", "USER", "LOGNAME", "HOSTNAME", "PWD", "OLDPWD", "BASH", "BASH_VERSION", "PS1", "PS2", "TERM", "LANG", "TMPDIR":
-		return true
-	}
-	return false
-}
-
-func sliceProgram(b []byte) bool {
-	n := 0
-	for operandStarts(b, "${") {
-		if n == 24 {
-			return false
-		}
-		part, rest, closed := takeOperand(b[2:], '}')
-		if !closed || len(part) > 40 {
-			return false
-		}
-		if n >= 2 && string(part) == "IFS" {
-			return shortSwitch(rest)
-		}
-		name, args, split := takeOperand(part, ':')
-		if !split || !shellEnvironment(name) {
-			return false
-		}
-		off, size, found := takeOperand(args, ':')
-		if !found || string(size) != "1" || len(off) == 0 || len(off) > 5 || !decimalWord(off) {
-			return false
-		}
-		n++
-		b = rest
-	}
-	if n < 2 {
-		return false
-	}
-	return len(b) == 0 || (b[0] == ' ' || b[0] == '\t') && shortSwitch(trimScalar(b))
-}
-
-func shortSwitch(b []byte) bool {
-	if len(b) < 2 || len(b) > 12 || b[0] != '-' {
-		return false
-	}
-	for _, c := range b[1:] {
-		if !isASCIIAlphaByte(c) {
-			return false
-		}
-	}
-	return true
-}
-
-func assemblyTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKind, string) {
-	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-		if tr == ragel.TrackDecoded && !sc.Stats.HasDecoded {
-			break
-		}
-		if sc.TrackHasFlag(tr, f.nativeWord) {
-			return tr, "escaped_native_word"
-		}
-		if sc.TrackHasFlag(tr, f.nativeBinding) {
-			return tr, "native_program_binding"
-		}
-		if sc.TrackHasFlag(tr, f.sliceProgram) {
-			return tr, "environment_word_assembly"
-		}
-	}
-	return 0, ""
 }

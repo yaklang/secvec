@@ -12,7 +12,9 @@ func (m *docContextModule) graphQueries(b *ragel.Builder) {
 	id := b.RegisterTrackState("graph_query", false, func() ragel.TrackState {
 		return &graphQuery{pos: pos}
 	})
-	b.OnPrefix(ragel.PrefixSOI, false, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) }, "query ", "query\t")
+	b.OnPrefixTrackGuarded(ragel.PrefixSOI, ragel.TrackMaskAll, false, ragel.PrefixGuard{MaxLen: 2048}, func(c *ragel.ActionCtx) {
+		c.EnterSubMachine(id)
+	}, "query ", "query\t", "query\n")
 }
 
 const graphSelectionOnly int32 = -1
@@ -22,6 +24,7 @@ type graphQuery struct {
 	phase, depth, n             int
 	start, size                 int
 	used, escape, selectionOnly bool
+	name                        [64]byte
 }
 
 // Positive tokens below 128 represent required punctuation.
@@ -60,11 +63,14 @@ func (q *graphQuery) consume(c *ragel.ActionCtx, b byte) bool {
 		if q.n >= 64 || q.n == 1 && b == '_' && c.PrevByte() == '_' {
 			return false
 		}
-		if q.phase == graphReference && (q.n >= q.size || q.start+q.n >= len(c.TrackBytes()) || c.TrackBytes()[q.start+q.n] != b) {
+		if q.phase == graphReference && (q.n >= q.size || q.name[q.n] != b) {
 			return false
 		}
-		if q.n == 0 && q.phase == graphVariable {
-			q.start = c.MatchStart()
+		if q.phase == graphVariable {
+			if q.n == 0 {
+				q.start = c.MatchStart()
+			}
+			q.name[q.n] = b
 		}
 		q.n++
 		return true
@@ -91,7 +97,7 @@ func (q *graphQuery) consume(c *ragel.ActionCtx, b byte) bool {
 		}
 		q.n = 0
 	}
-	if b == ' ' || b == '\t' || b == '\\' {
+	if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\\' {
 		q.escape = b == '\\'
 		return true
 	}

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/secvec"
-	"github.com/yaklang/secvec/morpheme"
 )
 
 // ParseAblationTier parses human strings ("B0".."B6") into secvec.AblationTier.

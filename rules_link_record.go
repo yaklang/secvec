@@ -49,7 +49,6 @@ func (m *docContextModule) linkRecords(b *ragel.Builder) {
 	if err != nil {
 		panic(err)
 	}
-	sub := &m.spec.subs
 	caption := b.Flag("caption_record")
 	m.spec.flags.captionRecord = caption
 	labels, err := b.DefineASCIIDFA("caption_record", false, plain, 512, ragel.EffectSetFlag(caption))
@@ -69,16 +68,82 @@ func (m *docContextModule) linkRecords(b *ragel.Builder) {
 		}
 		c.EnterDFA(id)
 		c.EnterDFA(labels)
-		c.TrackState(sub.docCtx).(*docContextTrackState).click.page = uint16(c.MatchEnd())
-	})
-	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardOffsetBelow(clickLimit+1, b.LitI(amp+"link"+eq))), func(c *ragel.ActionCtx) {
-		if c.MatchEnd() <= clickLimit {
-			c.TrackState(sub.docCtx).(*docContextTrackState).click.link = uint16(c.MatchStart())
+		if matchClickPagePID(c.Lookahead(clickLimit+264), c.MatchEnd()) {
+			dc := c.TrackState(m.spec.subs.docCtx).(*docContextTrackState)
+			dc.clickVerified = true
 		}
 	})
-	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw, b.GuardOffsetBelow(clickLimit+1, b.LitI(amp+"pid"+eq))), func(c *ragel.ActionCtx) {
-		if c.MatchEnd() <= clickLimit {
-			c.TrackState(sub.docCtx).(*docContextTrackState).click.pid = uint16(c.MatchEnd())
+}
+
+func indexFoldASCIILit(b []byte, lit string) int {
+	m := len(lit)
+	if m == 0 || len(b) < m {
+		return -1
+	}
+	lim := len(b) - m
+	c0 := lit[0]
+	for i := 0; i <= lim; i++ {
+		if asciiLowerLUT[b[i]] != c0 {
+			continue
 		}
-	})
+		j := 1
+		for j < m && asciiLowerLUT[b[i+j]] == lit[j] {
+			j++
+		}
+		if j == m {
+			return i
+		}
+	}
+	return -1
+}
+
+// matchClickPagePID verifies in one bounded lookahead (<= clickLimit+264 bytes)
+// that the exact page token before "%2526link%253d" equals the pid token after
+// "%2526pid%253d" and is immediately followed by "%2526".
+func matchClickPagePID(la []byte, pageStart int) bool {
+	const (
+		linkMark = "%2526link%253d"
+		pidMark  = "%2526pid%253d"
+		ampMark  = "%2526"
+	)
+	linkCap := len(la)
+	if lim := clickLimit - pageStart; lim < linkCap {
+		linkCap = lim
+	}
+	if linkCap < len(linkMark)+1 {
+		return false
+	}
+	searchLen := 256 + len(linkMark)
+	if searchLen > linkCap {
+		searchLen = linkCap
+	}
+	linkAt := indexFoldASCIILit(la[:searchLen], linkMark)
+	if linkAt <= 0 || linkAt > 256 {
+		return false
+	}
+	page := la[:linkAt]
+	restStart := linkAt + len(linkMark)
+	if restStart >= linkCap {
+		return false
+	}
+	pidRel := indexFoldASCIILit(la[restStart:linkCap], pidMark)
+	if pidRel < 0 {
+		return false
+	}
+	pidValAt := restStart + pidRel + len(pidMark)
+	if pidValAt+len(page)+len(ampMark) > len(la) {
+		return false
+	}
+	for i := 0; i < len(page); i++ {
+		if la[pidValAt+i] != page[i] {
+			return false
+		}
+	}
+	tail := la[pidValAt+len(page):]
+	for i := 0; i < len(ampMark); i++ {
+		if asciiLowerLUT[tail[i]] != ampMark[i] {
+			return false
+		}
+	}
+	return true
 }

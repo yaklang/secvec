@@ -28,28 +28,13 @@ func (m *docContextModule) scalarArrays(b *ragel.Builder) {
 		prefixes[i] = "a:" + string(num[w:]) + ":{"
 	}
 	b.OnPrefix(ragel.PrefixSOI, false, func(c *ragel.ActionCtx) {
-		buf, z := c.TrackBytes(), c.MatchEnd()
-		if z < 5 || z > len(buf) || len(buf) > 4096 {
+		mb, z := c.MatchedBytes(), c.MatchEnd()
+		if z < 5 || len(mb) != z || c.TrackLen() > 4096 {
 			return
 		}
 		count := 0
 		for i := 2; i < z-2; i++ {
-			count = count*10 + int(buf[i]-'0')
-		}
-		var probe scalarArrayState
-		probe.left[0] = count * 2
-		probe.depth = 1
-		probe.phase = 'v'
-		for i := z; i < len(buf); i++ {
-			if !probe.step(buf[i]) {
-				return
-			}
-		}
-		if c.Track() != ragel.TrackDecoded {
-			if probe.phase == '!' {
-				c.SetFlag(f)
-			}
-			return
+			count = count*10 + int(mb[i]-'0')
 		}
 		c.EnterSubMachine(id)
 		s := c.TrackState(id).(*scalarArrayState)

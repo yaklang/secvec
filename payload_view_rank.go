@@ -82,6 +82,13 @@ func (m *PayloadViewRankModel) margins(x *[viewRankWidth]float32) (support, conf
 }
 
 func (m *PayloadViewRankModel) observe(wire *PVec2x, views *payloadReadings, q *PayloadViewRanking) {
+	views.projectViewInputs(wire, m, q, nil)
+}
+
+// Projection and inference use the same candidate selection, order,
+// identity suffix and wire prefix. Do not let a callback retain mutable
+// storage shared by two successive candidates.
+func (views *payloadReadings) projectViewInputs(wire *PVec2x, m *PayloadViewRankModel, q *PayloadViewRanking, visit func(ragel.FieldEncoding, PayloadViewVector)) {
 	q.Candidates, q.Terminal, q.Limited = views.selectViews()
 	if q.Limited != 0 || q.Terminal == 0 {
 		return
@@ -96,6 +103,10 @@ func (m *PayloadViewRankModel) observe(wire *PVec2x, views *payloadReadings, q *
 		}
 		clear(x[88:rawStart])
 		(*InterpretationVector)(x[88:rawStart]).project(&views[mode])
+		if visit != nil {
+			visit(mode, PayloadViewVector(x))
+			continue
+		}
 		lo, hi := m.margins(&x)
 		if q.Strongest == 0 || lo > q.Support {
 			q.Strongest, q.Support = mode, lo
@@ -192,4 +203,39 @@ func (m *Model) DetectPayloadViewResult(raw []byte, ranker *PayloadViewRankModel
 	}
 	out.summarize()
 	return out, q, err
+}
+
+// PayloadViewVector stores the first 88 wire features followed by the
+// candidate and identity interpretation vectors, in that order.
+type PayloadViewVector [viewRankWidth]float32
+
+// UsesGrid reports whether ranking needs grid coordinates.
+func (m *PayloadViewRankModel) UsesGrid() bool { return m != nil && m.grid }
+
+// Margins returns median support and confirmation margins for one input.
+// They are signed differences from model thresholds, not probabilities.
+func (m *PayloadViewRankModel) Margins(x *PayloadViewVector) (support, confirmation float64, ok bool) {
+	if m == nil || len(m.forests) == 0 || x == nil {
+		return 0, 0, false
+	}
+	support, confirmation = m.margins((*[viewRankWidth]float32)(x))
+	return support, confirmation, true
+}
+
+// RankViews ranks a finished field using the supplied wire projection and
+// borrowed syntax views. Incomplete inputs remain visible through Limited.
+// The method never retains the views or issues another scan.
+func (m *PayloadViewRankModel) RankViews(wire *PVec2x, readings *PayloadReadings) (q PayloadViewRanking, err error) {
+	if m == nil || len(m.forests) == 0 || wire == nil || readings == nil {
+		return q, errors.New("secvec: missing view model or projections")
+	}
+	m.observe(wire, (*payloadReadings)(readings), &q)
+	return q, nil
+}
+
+// Apply evaluates view risk on a copy of the native result. Callers must
+// supply the original detection and wire vector for the same payload.
+func (q PayloadViewRanking) Apply(out DetectionResult, native PayloadDetection, wire PVec2x) (DetectionResult, PayloadViewRanking) {
+	q.combine(&out, &native, wire)
+	return out, q
 }

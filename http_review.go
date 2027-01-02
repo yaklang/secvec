@@ -7,7 +7,6 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/featureplan"
 )
 
@@ -21,30 +20,6 @@ type HTTPReviewVector [192]float32
 // pooled feature can originate in another track or in a heuristic.
 type httpReviewTracks struct {
 	blockPass, command, subshell, binary, expression bool
-}
-
-func (s *httpValueSlot) captureReviewTracks(sc *ragel.Scratch, e *payloadRulesEngine) {
-	v, t := &s.vector, &s.tracks
-	if v.decoded() {
-		if v[DimPrimCmdShellMeta] > 0 || v[DimPrimCmdBinOS] > 0 {
-			t.command = sc.TrackChainHits(ragel.TrackDecoded, e.ids.cmdShellExec) > 0
-			t.subshell = sc.TrackChainHits(ragel.TrackDecoded, e.ids.cmdSubshell) > 0
-			t.binary = sc.TrackChainHits(ragel.TrackDecoded, e.ids.cmdUnixDirect) > 0
-		}
-		if v[DimPrimTemplateExpr] > 0 || v[Dim2xSubSSTIEngine] > 0 {
-			t.expression = sc.TrackChainHits(ragel.TrackDecoded, e.ids.sstiExprGadget) > 0
-		}
-	}
-	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-		if tr == ragel.TrackDecoded && !v.decoded() {
-			break
-		}
-		if (v[DimPrimXSSEventProto] > 0 || v[DimPrimXSSTagDOM] > 0) &&
-			(sc.TrackChainHits(tr, e.ids.xssPseudoProto) > 0 || sc.TrackChainHits(tr, e.ids.xssDirectCall) > 0) ||
-			v[Dim2xEvasionPackerObfusc] > 0 && sc.TrackChainHits(tr, e.ids.packerObfusc) > 0 {
-			t.blockPass = true
-		}
-	}
 }
 
 // HTTPReviewCandidate is an offline diagnostic and training view. Field
@@ -91,11 +66,17 @@ func (f *HTTPFilter) reviewCandidatesInto(raw []byte, cfg HTTPMultiConfig, profi
 		}
 		w.review = append(w.review, HTTPReviewCandidate{Field: i})
 		a := &w.review[len(w.review)-1]
+		cues := s.reviewCues(field.Location)
 		if inline {
-			a.MayPass = s.reviewMayPass(field)
-			a.MayAlert = s.reviewMayAlert()
+			a.MayPass = cues.mayPass(&s.vector, &field.Vector)
+			a.MayAlert = cues.tracks.mayAlert(&s.vector)
 		} else {
-			a.capture(s, field)
+			a.project(&s.vector, &field.Vector, field.Window, &cues)
+			if w.values.snapshot {
+				if err := w.captureReview(i, rank.Slot, field, cues, facts.blockPass); err != nil {
+					return r, nil, err
+				}
+			}
 		}
 		if facts.blockPass {
 			a.MayPass = false
@@ -108,28 +89,26 @@ func (f *HTTPFilter) reviewCandidatesInto(raw []byte, cfg HTTPMultiConfig, profi
 	return r, w.review, nil
 }
 
-func (a *HTTPReviewCandidate) capture(s *httpValueSlot, r *HTTPRegion) {
-	reviewAll.put(a.Vector[:], s, r)
-	a.MayPass = s.reviewMayPass(r)
-	a.MayAlert = s.reviewMayAlert()
-}
-
 // An automatic pass is restricted to metadata-like collisions. Do not let
 // the forest dismiss protocol, credential or independent execution evidence.
 func (s *httpValueSlot) reviewMayPass(r *HTTPRegion) bool {
-	if s.isVerifiedBenignSyntax(r) {
+	cues := s.reviewCues(r.Location)
+	return cues.mayPass(&s.vector, &r.Vector)
+}
+
+func (s *reviewCues) mayPass(v *HTTPValueVector, field *HTTPParamVector) bool {
+	if s.verifiedSyntax && verifiedField(field) {
 		return true
 	}
-	v := &s.vector
-	if r.Location == LocPath || s.redirect || s.obfuscated || s.canary || s.template || s.sqlEvidence ||
+	if s.path || s.redirect || s.obfuscated || s.canary || s.template || s.sqlEvidence ||
 		v[DimValueNewControls] != 0 || v[DimValueNUL] != 0 || v[DimValueInvalidUTF8] != 0 ||
-		v[DimValueControls] != 0 || r.Vector.Role() == HTTPRoleCredential || r.Vector.Role() == HTTPRoleToken || isNavigationTarget(r.Name) {
+		v[DimValueControls] != 0 || field.Role() == HTTPRoleCredential || field.Role() == HTTPRoleToken || s.navigation {
 		return false
 	}
 	if s.tracks.blockPass || s.tracks.command || s.tracks.subshell || s.tracks.expression {
 		return false
 	}
-	if s.bare && !s.cleanBare && (v[DimValueJSON] == 0 || r.Vector[DimHTTPParamDepth] <= .125 || v.decoded() ||
+	if s.bare && !s.cleanBare && (v[DimValueJSON] == 0 || field[DimHTTPParamDepth] <= .125 || v.decoded() ||
 		v[DimValueBackslash] != 0 || v[DimValueAt] != 0) {
 		return false
 	}
@@ -155,8 +134,8 @@ func (s *httpValueSlot) reviewMayPass(r *HTTPRegion) bool {
 
 // A positive score alone cannot create an alert. Require a matching chain
 // and newly exposed syntax in the same value, never in another field.
-func (s *httpValueSlot) reviewMayAlert() bool {
-	v := &s.vector
+func (s *httpValueSlot) reviewMayAlert() bool { return s.tracks.mayAlert(&s.vector) }
+func (d httpReviewTracks) mayAlert(v *HTTPValueVector) bool {
 	if !v.decoded() {
 		return false
 	}
@@ -168,7 +147,6 @@ func (s *httpValueSlot) reviewMayAlert() bool {
 	syntax := has(DimValueNewBrackets) || has(DimValueNewQuotes)
 	command := has(Dim2xSubCMDiUnix) && has(DimPrimCmdShellMeta) && has(DimPrimCmdBinOS)
 	template := has(Dim2xSubSSTIEngine) && has(DimPrimTemplateExpr)
-	d := s.tracks
 	if template && d.expression && syntax {
 		return true
 	}

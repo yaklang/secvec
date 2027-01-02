@@ -16,7 +16,7 @@ type HTTPProfile struct {
 	routes             map[string]*httpRouteProfile
 	skeletons          map[string]*httpRouteProfile
 	published          map[HTTPPublishedRead]struct{}
-	businessAliases    map[businessAliasKey]string
+	businessAliases    map[businessAliasKey]httpKeyFacts
 	businessVocabulary [32]byte
 	fields, minSamples int
 	closed             bool
@@ -372,4 +372,28 @@ func (c *httpContextState) shape(index int, f httpParamRef, meta *httpFieldMeta,
 	if x.symbols[0]&^expected.symbols[0] != 0 || x.symbols[1]&^expected.symbols[1] != 0 {
 		c.flags |= HTTPUnexpectedSymbols
 	}
+}
+
+// HTTPProfileStats reports aggregate coverage and enforcement modes.
+// It contains no field names, route keys, or input bytes.
+type HTTPProfileStats struct {
+	Routes, Fields         int
+	Closed, SeparatePolicy bool
+}
+
+// Stats returns the current published profile counts and policy flags.
+func (p *HTTPProfile) Stats() HTTPProfileStats {
+	if p == nil {
+		return HTTPProfileStats{}
+	}
+	return HTTPProfileStats{Routes: len(p.routes), Fields: p.fields, Closed: p.closed, SeparatePolicy: p.separatePolicy}
+}
+
+// Stats reports committed observations without publishing a profile.
+// Like ObserveTrusted, it must be called by the owner of the builder.
+func (b *HTTPProfileBuilder) Stats() HTTPProfileStats {
+	if b == nil {
+		return HTTPProfileStats{}
+	}
+	return b.profile.Stats()
 }

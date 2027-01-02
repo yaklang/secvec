@@ -1,9 +1,6 @@
 package secvec
 
 import (
-	"unicode"
-	"unicode/utf8"
-
 	"github.com/yaklang/minirehs/ragel"
 )
 
@@ -37,44 +34,4 @@ func (m *docContextModule) scriptElement(b *ragel.Builder) {
 	}
 	install("inline_script", "<script", inline+"|"+source)
 	install("svg_script", "<svg>", "[ \t]*<script"+inline+"[ \t]*</svg>")
-}
-
-// A trailing word should not dilute the morphology of a complete script.
-// Keep the full field when the suffix might have independent syntax.
-func scriptElementEnd(sc *ragel.Scratch, e *payloadRulesEngine, raw []byte) int {
-	n := int(sc.TrackReg(ragel.TrackRaw, e.regs.scriptEnd))
-	if n <= 0 || n > len(raw) || len(raw) > defaultTargetSegmentBytes || sc.Stats.HasFences {
-		return 0
-	}
-	for tail := raw[n:]; len(tail) > 0; {
-		c := tail[0]
-		if c < utf8.RuneSelf {
-			if !isWordByte(c) && c != ' ' && c != '\t' && c != '.' && c != ',' && c != '!' && c != '?' && c != '-' {
-				return 0
-			}
-			tail = tail[1:]
-		} else {
-			r, size := utf8.DecodeRune(tail)
-			if !unicode.IsLetter(r) && !unicode.IsNumber(r) {
-				return 0
-			}
-			tail = tail[size:]
-		}
-	}
-	return n
-}
-
-// A segment-level model label can change with suffix length even when
-// the same closed element is present. Preserve the original Prediction
-// and report the independent, localized behavior separately.
-func (s *payloadStream) locateScript(r *PayloadDetection) {
-	if r.Prediction.AllowlistVetoed || s.sum.benignSerialized || s.sum.inCodeFence || s.ws.mathFoldCount != 0 ||
-		!behaviorScalar(&s.vector) || s.vector[DimPrimXSSTagDOM] < .8 {
-		return
-	}
-	if n := scriptElementEnd(s.ws.sc, s.engine, s.raw); n != 0 {
-		r.Alert, r.Review, r.Family = true, false, ClassXSS
-		r.Risk, r.Source = 1, PayloadFromBehavior
-		r.Evidence = PayloadMatch{ByteEnd: n, Localized: true, DominantChain: "script_element"}
-	}
 }

@@ -1,5 +1,9 @@
 package secvec
 
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
 // The schedule contributes exactly five columns. A system schedule can
 // additionally name its user. The pipeline must consume the whole action.
 func scheduledTransfer(line []byte) bool {
@@ -19,7 +23,7 @@ func scheduledTransfer(line []byte) bool {
 		line = next
 	}
 	name, rest := programWord(line)
-	if nativeName(name) && launchExecutable(name) == "" {
+	if fieldplan.TokenUnit(name).HasAny(fieldplan.UnitNativeName) && fieldplan.ProgramClass(name) == "" {
 		line = rest
 	}
 	return transferReceiver(line)
@@ -38,7 +42,7 @@ func namespaceLaunch(b []byte) bool {
 	}
 	pid, tail := programWord(tail)
 	scope, receiver := programWord(tail)
-	return decimalWord(pid) && (string(scope) == "-a" || string(scope) == "--all") && launchExecutable(receiver) == "shell"
+	return fieldplan.TokenUnit(pid).HasAny(fieldplan.UnitDecimal) && (string(scope) == "-a" || string(scope) == "--all") && fieldplan.ProgramClass(receiver) == "shell"
 }
 
 // Require the complete decoder pipeline. Never interpret decoded bytes
@@ -50,7 +54,7 @@ func decoderReceiver(b []byte) bool {
 	}
 	data = unquoteOperand(trimScalar(data))
 	decoder, dest, ok := takeOperand(rest, '|')
-	if !ok || len(data) < 12 || len(data)%4 == 1 || launchExecutable(trimScalar(dest)) != "shell" {
+	if !ok || len(data) < 12 || len(data)%4 == 1 || fieldplan.ProgramClass(trimScalar(dest)) != "shell" {
 		return false
 	}
 	prog, option := programWord(trimScalar(decoder))
@@ -83,7 +87,7 @@ func documentDestination(line []byte) bool {
 		target = link[1 : len(link)-1]
 	} else {
 		k, v, ok := takeOperand(line, '=')
-		if !ok || !nativeName(trimScalar(k)) {
+		if !ok || !fieldplan.TokenUnit(trimScalar(k)).HasAny(fieldplan.UnitNativeName) {
 			return false
 		}
 		target = unquoteOperand(trimScalar(v))
@@ -102,7 +106,7 @@ func documentDestination(line []byte) bool {
 func scriptedTransfer(v []byte) bool {
 	name, rest := programWord(v)
 	opt, script := programWord(rest)
-	if launchExecutable(name) != "node" || string(opt) != "-e" && string(opt) != "--eval" {
+	if fieldplan.ProgramClass(name) != "node" || string(opt) != "-e" && string(opt) != "--eval" {
 		return false
 	}
 	p := browserCode{b: unquoteOperand(script)}
@@ -117,9 +121,9 @@ func scriptedTransfer(v []byte) bool {
 	if string(module) != "http" && string(module) != "https" || !browserAuthority(p.text(7)) {
 		return false
 	}
-	param, expr, end := p.arrowBody(9, int(p.t[6].match))
+	param, expr, end := p.arrowBody(9, int(p.t[6].Mate))
 	return param >= 0 && p.sameName(param, expr) && p.kind(expr+1) == '.' && p.word(expr+2, "pipe") &&
-		p.kind(expr+3) == '(' && int(p.t[expr+3].match) == end-1 && end == expr+8 &&
+		p.kind(expr+3) == '(' && int(p.t[expr+3].Mate) == end-1 && end == expr+8 &&
 		(p.property(expr+4, "process", "stdout") || p.property(expr+4, "process", "stderr")) &&
 		(p.n == end+1 || p.n == end+2 && p.kind(end+1) == ';')
 }

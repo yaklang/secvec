@@ -246,3 +246,232 @@ func (r DetectionResult) ShouldReview(p DetectionPolicy) bool {
 	return v.Review
 }
 func (r DetectionResult) ShouldBlock(p DetectionPolicy) bool { v, _ := r.Recommend(p); return v.Block }
+
+// DetectionSyntax snapshots the primary syntax evidence without retaining
+// the projection. A nil projection or invalid track has no evidence.
+func (p *StructureProjection) DetectionSyntax() DetectionSyntax {
+	if p == nil || uint(p.Primary) >= uint(len(p.Tracks)) {
+		return DetectionSyntax{}
+	}
+	return detectionSyntax(p)
+}
+
+// InferenceKernels separates build capability from per-model preparation.
+// A prepared model can still choose a portable operation for a given input.
+type InferenceKernels struct{ Compiled, Prepared bool }
+
+func (m *Model) InferenceKernels() InferenceKernels {
+	return InferenceKernels{Compiled: hasCFastNN, Prepared: m != nil && m.cFast != nil}
+}
+
+// PredictPortable computes a vector prediction with the portable model head.
+// It leaves the shared model untouched. Set explain for the rich projection.
+func (m *Model) PredictPortable(input []float32, explain bool) Prediction {
+	return m.predictSliceCoreMode(input, explain, false)
+}
+
+// PredictSample evaluates the vector and optional lexical evidence supplied
+// by the sample. Portable selects the independent Go implementation.
+func (m *Model) PredictSample(s *Sample, explain, portable bool) Prediction {
+	if s == nil {
+		return Prediction{IsOOD: true, Tier: TierBenign}
+	}
+	return m.predictWithPayload(s.inputVector(), s.RawPayload, explain, !portable)
+}
+
+// NeedsTieResolution reports whether the ranked classes require exact
+// comparison before selecting a head. Invalid indices cannot be evaluated.
+func (m *Model) NeedsTieResolution(order []int, scores []float64, attackMass float64) bool {
+	if m == nil {
+		return false
+	}
+	for _, i := range order {
+		if i < 0 || i >= len(scores) || i >= len(m.Classes) {
+			return false
+		}
+	}
+	return m.nearHeadTie(order, scores, attackMass)
+}
+
+// NativeLexicalResult exposes the residual saved by a native decision.
+// Available distinguishes an absent kernel from a successful zero score.
+type NativeLexicalResult struct {
+	Available, Tie bool
+	AttackResidual float32
+	Saved          [64]float32
+}
+
+// NativeLexical is an offline observation of the current compiled head.
+func (m *Model) NativeLexical(v []float32, payload []byte) (r NativeLexicalResult) {
+	if m == nil || m.cFast == nil || len(v) < m.effectiveDim() {
+		return
+	}
+	k := LexicalKernel{head: m.cFast, width: m.effectiveDim(), classes: len(m.Classes)}
+	return k.Inspect(v, payload)
+}
+
+// PredictNativeBatchInto scores aligned projections and cumulative payload
+// ends. A trailing suffix in raw is not part of this batch. On invalid
+// framing the function leaves the destination untouched.
+func (m *Model) PredictNativeBatchInto(rows []PVec2x, out []Prediction, raw []byte, ends []uintptr) bool {
+	if !m.canFuseFastVerdicts() || m.effectiveDim() > DimPVec2x || len(rows) == 0 || len(out) < len(rows) || len(ends) != len(rows) {
+		return false
+	}
+	var last uintptr
+	for _, end := range ends {
+		if end < last || end > uintptr(len(raw)) {
+			return false
+		}
+		last = end
+	}
+	m.predictBatchViaC(rows, out[:len(rows)], raw[:last], ends)
+	return true
+}
+
+// LexicalKernel compares dense and indexed layouts independently of model
+// serialization. It cannot be installed on a serving detector.
+type LexicalKernel struct {
+	head           *cFastModel
+	width, classes int
+}
+
+// CompileKernel binds a table to the model's native numeric head for
+// offline inspection. The layout may have more columns than active labels.
+func (p *LexicalProjector) CompileKernel(m *Model, dense bool) (*LexicalKernel, bool) {
+	if m == nil || len(m.Classes) == 0 || len(m.Classes) > 64 || m.effectiveDim() > DimPVec4x || p == nil || p.table.classes == 0 || m.DeepV3 == nil || !hasCFastNN {
+		return nil, false
+	}
+	local := *m
+	q := p.table
+	if dense {
+		q.sparse = nil
+	}
+	local.lexical = &q
+	head := buildCFastModel(&local)
+	if head == nil {
+		return nil, false
+	}
+	return &LexicalKernel{head: head, width: m.effectiveDim(), classes: len(m.Classes)}, true
+}
+
+// Inspect records the saved residual and the tie flag from the same call.
+func (k *LexicalKernel) Inspect(v []float32, payload []byte) (r NativeLexicalResult) {
+	if k == nil || k.head == nil || len(v) < k.width {
+		return
+	}
+	verdict, tie := k.head.runCFusedFastVerdict(v, k.width, payload, &r.Saved)
+	r.Available, r.AttackResidual, r.Tie = true, verdict.lexicalAttack, tie
+	return
+}
+
+// LexicalTables distinguishes vector-only, indexed and packed native heads.
+// No native address or writable table is exposed.
+type LexicalTables struct {
+	Weights, Index, Packed                   bool
+	VectorWeights, VectorIndex, VectorPacked bool
+}
+
+func (k *LexicalKernel) Tables() LexicalTables {
+	if k == nil || k.head == nil {
+		return LexicalTables{}
+	}
+	return k.head.lexicalTables()
+}
+
+// ClassOutput captures the neural and tree contribution in model order.
+// It intentionally excludes the lexical residual and prototype fusion.
+func (k *LexicalKernel) ClassOutput(v []float32) ([]float64, bool) {
+	if k == nil || k.head == nil || k.classes == 0 || k.width > len(v) {
+		return nil, false
+	}
+	n := k.classes
+	out := make([]float64, n)
+	k.head.runCFusedInfer(v[:k.width], make([]float32, n), make([]int32, n), make([]float64, n), out, false, false)
+	return out, true
+}
+
+// SameBits preserves signed zero and NaN payloads when identifying repeats.
+func (v *PVec2x) SameBits(other *PVec2x) bool {
+	return v != nil && other != nil && identicalVector(v, other)
+}
+
+// PredictPortableBatchInto runs a batch against the Go head. A short
+// destination is rejected before any prediction is written.
+func (m *Model) PredictPortableBatchInto(rows []PVec2x, out []Prediction) bool {
+	if m == nil || len(out) < len(rows) {
+		return false
+	}
+	m.predictGoBatch(rows, out[:len(rows)])
+	return true
+}
+
+// PortableLogitsInto projects a prefix of the neural logits. A shorter
+// input sees the corresponding prefix of the full model row stride.
+// The first result is the best center cosine, or -1 for no active center.
+func (m *Model) PortableLogitsInto(x []float32, out []float64) (float32, bool) {
+	if m == nil || m.DeepV3 == nil {
+		return -1, false
+	}
+	h := m.DeepV3
+	d, r, a, b, c := h.InputDim, h.CrossRank, h.Hidden1, h.Hidden2, h.OutClasses
+	if d < 1 || d > DimPVec4x || r < 0 || r > 32 || a < 1 || a > 192 || b < 1 || b > 128 || c < 1 || c > 64 || len(out) > c ||
+		len(h.B1) < a || len(h.W1) < d*a || len(h.W2) < a*b || len(h.B2) < b || len(h.B3) < c || len(h.W3) < c*b ||
+		(r > 0 && (len(h.CrossV) < r*d || len(h.CrossB) < d || len(h.CrossU) < d*r)) ||
+		h.SubCenters < 0 || h.SubCenters > len(h.SubUnit)/(c*b) {
+		return -1, false
+	}
+	return h.forwardPureGo(x, out), true
+}
+
+// PrototypeBudget is the effective per-class capacity for the given
+// population and configured training profile.
+func (c TrainConfig) PrototypeBudget(class, total int) int {
+	return computeAdaptiveMaxPrototypes(class, total, c)
+}
+
+// PrototypeLayout describes prepared storage, excluding Go heap overhead.
+type PrototypeLayout struct{ Count, SlabBytes int }
+
+func (m *Model) PrototypeLayout() (l PrototypeLayout) {
+	if m != nil {
+		l.Count = m.totalProtos
+		if m.cFast != nil {
+			l.SlabBytes = m.cFast.slabBytes
+		}
+	}
+	return
+}
+
+// PrototypeInverseNorm returns the factor for a tier mask and a class-local
+// index. It never exposes a mutable slice of the model's derived tables.
+func (m *Model) PrototypeInverseNorm(mask, class, idx int) (float32, bool) {
+	if m == nil || mask < 1 || mask >= len(m.protoInvNorm) || class < 0 || class >= len(m.classProtoOff)-1 || idx < 0 {
+		return 0, false
+	}
+	at, end := m.classProtoOff[class], m.classProtoOff[class+1]
+	if at < 0 || end > len(m.protoInvNorm[mask]) || idx >= end-at {
+		return 0, false
+	}
+	return m.protoInvNorm[mask][at+idx], true
+}
+
+// PrototypeScores holds class maxima from one prepared native head.
+// Winner is a zero-based index within its class. Only the first Classes
+// entries are valid.
+type PrototypeScores struct {
+	Classes, Mask int
+	Similarity    [64]float32
+	Winner        [64]int32
+}
+
+// NativePrototypes returns the native vector projection without a backend
+// fallback. The query must cover the model's entire input width.
+func (m *Model) NativePrototypes(x []float32) (p PrototypeScores, ok bool) {
+	if m == nil || m.cFast == nil || len(x) == 0 || len(x) > DimPVec4x || len(x) != m.effectiveDim() || len(m.Classes) < 1 || len(m.Classes) > len(p.Similarity) {
+		return p, false
+	}
+	n := len(m.Classes)
+	p.Classes = n
+	_, _, _, p.Mask = m.cFast.runCFusedInfer(x, p.Similarity[:n], p.Winner[:n], nil, nil, true, false)
+	return p, true
+}

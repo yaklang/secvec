@@ -1,5 +1,9 @@
 package secvec
 
+import (
+	"github.com/yaklang/secvec/internal/fieldplan"
+)
+
 // The caller has consumed an execution boundary. None of these
 // productions can borrow an argument from another field or line.
 func appliedOperation(b []byte) bool {
@@ -21,7 +25,7 @@ func braceCommaTransfer(b []byte) bool {
 		return false
 	}
 	prog, rest, ok := takeOperand(b, ',')
-	if !ok || launchExecutable(prog) != "transfer" {
+	if !ok || fieldplan.ProgramClass(prog) != "transfer" {
 		return false
 	}
 	last := rest
@@ -38,7 +42,7 @@ func braceCommaTransfer(b []byte) bool {
 }
 
 func substitutedOperation(b []byte) bool {
-	return shellOperation(b) || appliedOperation(b)
+	return fieldplan.TokenUnit(b).HasAny(fieldplan.UnitOperation) || appliedOperation(b)
 }
 
 // In a command position require a complete operation on a staging path.
@@ -48,7 +52,8 @@ func stagedMutation(b []byte) bool {
 	switch string(programBase(prog)) {
 	case "mv", "cp":
 		from, to := programWord(args)
-		return commandFile(from) && commandFile(to) && (stagedFile(from) || stagedFile(to))
+		left, right := fieldplan.TokenUnit(from), fieldplan.TokenUnit(to)
+		return (left & right).HasAny(fieldplan.UnitFile) && (left | right).HasAny(fieldplan.UnitStage)
 	case "touch", "mkdir", "rmdir", "rm":
 		if len(args) > 0 && args[0] == '-' {
 			flag, rest := programWord(args)
@@ -62,7 +67,7 @@ func stagedMutation(b []byte) bool {
 			}
 			args = rest
 		}
-		return stagedFile(args)
+		return fieldplan.TokenUnit(args).HasAny(fieldplan.UnitStage)
 	case "dd":
 		input, output := false, false
 		for len(args) > 0 {
@@ -73,17 +78,17 @@ func stagedMutation(b []byte) bool {
 			}
 			switch string(key) {
 			case "if":
-				if input || !commandFile(value) {
+				if input || !fieldplan.TokenUnit(value).HasAny(fieldplan.UnitFile) {
 					return false
 				}
 				input = true
 			case "of":
-				if output || !stagedFile(value) {
+				if output || !fieldplan.TokenUnit(value).HasAny(fieldplan.UnitStage) {
 					return false
 				}
 				output = true
 			case "bs", "count", "ibs", "obs":
-				if !decimalWord(value) && !(isASCIIAlphaByte(value[len(value)-1]) && decimalWord(value[:len(value)-1])) {
+				if !fieldplan.TokenUnit(value).HasAny(fieldplan.UnitDecimal) && !(isASCIIAlphaByte(value[len(value)-1]) && fieldplan.TokenUnit(value[:len(value)-1]).HasAny(fieldplan.UnitDecimal)) {
 					return false
 				}
 			default:

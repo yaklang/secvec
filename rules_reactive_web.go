@@ -17,18 +17,6 @@ func reactiveOrMasks(dst *[4]uint64, src *[4]uint64) {
 	dst[3] |= src[3]
 }
 
-// reactiveMorphHasRule reports whether precompiled reactive rule id matched
-// on the requested track of morph.
-func reactiveMorphHasRule(morph *ragel.MorphemeSummary, tr ragel.TrackKind, id ragel.MorphemeRuleID) bool {
-	if morph == nil {
-		return false
-	}
-	if tr == ragel.TrackDecoded {
-		return morph.HasNormRule(id)
-	}
-	return morph.HasRawRule(id)
-}
-
 // reactiveMorphHasAny reports whether any precompiled reactive rule in mask
 // matched on the requested track of morph.
 func reactiveMorphHasAny(morph *ragel.MorphemeSummary, tr ragel.TrackKind, mask *[4]uint64) bool {
@@ -339,7 +327,7 @@ func canSkipStructuredArgument(b []byte, m *[4]uint64, morph *ragel.MorphemeSumm
 	if maskHas(m, '[') && maskHas(m, '-') && m[0]&(1<<' '|1<<'\t') != 0 {
 		return false
 	}
-	// Value-level observations on ordinary (otherMember) keys inside an object:
+	// Value-level observations on ordinary (vecplan.MemberOther) keys inside an object:
 	// - ';' (separatedStatus / quotedOperation)
 	// - '\'' (json5SingleQuotedProof / mongoWhereBreakout)
 	// - '\n', '\r' (requestRecordProof)
@@ -523,11 +511,15 @@ func BrowserScalarReactive(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary,
 // NoSQLScalarReactive evaluates nosqlScalarMasked(b, m) gated by the
 // precompiled single-pass reactive morpheme summary when available.
 func NoSQLScalarReactive(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, tr ragel.TrackKind, spec *reactiveWebDataSpec) scalarProof {
+	return literalEvidence{}.noSQLScalarReactive(b, m, morph, tr, spec)
+}
+
+func (f literalEvidence) noSQLScalarReactive(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, tr ragel.TrackKind, spec *reactiveWebDataSpec) scalarProof {
 	m = validPresenceMask(b, m)
 	if canSkipNoSQLScalar(b, m, morph, tr, spec) {
 		return scalarProof{}
 	}
-	return nosqlScalarMasked(b, m)
+	return f.nosqlScalarMasked(b, m)
 }
 
 // ObjectTemplateScalarReactive evaluates objectTemplateScalarProofMasked(b, m)

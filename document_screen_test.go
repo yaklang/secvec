@@ -11,9 +11,7 @@ import (
 // The document prefilter may admit non-documents. It must never discard a
 // nonzero lexer result, even if only the decoded track has the syntax.
 func checkScreenDocument(t *testing.T, data []byte) {
-	var regex regexDefTrackState
-	var log configLogTrackState
-	rx, lg := regex.evalBytes(data), log.evalBytes(data)
+	rx, lg := secVecRuleDocSchema.EvalBytes(data).Score, secVecConfigLogSchema.EvalBytes(data).Score
 	trim := ragel.TrackTrimStats{FirstNonWS: -1}
 	spaces := 0
 	for i, b := range data {
@@ -79,8 +77,7 @@ func TestScreenDocumentPendingWhitespace(t *testing.T) {
 			// Vertical tab and form feed can still invalidate a directive
 			// after a line break. Compare them with the full lexer below.
 			if ws == " " || ws == "\t" || ws == "\r" {
-				var log configLogTrackState
-				if got := log.evalBytes(data); (got > 0) != (count > configPendingSpace) {
+				if got := secVecConfigLogSchema.EvalBytes(data).Score; (got > 0) != (count > configPendingSpace) {
 					t.Fatalf("pending %d %q bytes, full lexer score %d", count, ws, got)
 				}
 			}
@@ -111,8 +108,6 @@ func TestDocumentGatesOnScanTracks(t *testing.T) {
 	}
 	defer sc.Close()
 	opts := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true, SkipLegacyMaterialize: true}
-	var rx regexDefTrackState
-	var log configLogTrackState
 	for _, seed := range screenDocumentSeeds {
 		text := "\t " + seed + " \r\n"
 		for _, input := range []string{text, url.PathEscape(text)} {
@@ -132,16 +127,20 @@ func TestDocumentGatesOnScanTracks(t *testing.T) {
 				if decoded {
 					track = ragel.TrackDecoded
 				}
-				if got, want := sc.TrackReg(track, e.regs.regexRuleScore), rx.evalBytes(data); got != want {
+				if trackRegexDocument(sc, st, decoded, data) != possibleRegexDocument(st, decoded, data) ||
+					trackLogDocument(sc, st, decoded, data, true) != possibleLogDocument(st, decoded, data) {
+					t.Fatalf("document anchors differ from independent window on track %d", track)
+				}
+				if got, want := sc.TrackReg(track, e.regs.regexRuleScore), secVecRuleDocSchema.EvalBytes(data).Score; got != want {
 					t.Fatalf("regex EOF score %d, want %d, decoded=%v", got, want, decoded)
 				}
-				if got, want := sc.TrackReg(track, e.regs.cfgLogScore), log.evalBytes(data); got != want {
+				if got, want := sc.TrackReg(track, e.regs.cfgLogScore), secVecConfigLogSchema.EvalBytes(data).Score; got != want {
 					t.Fatalf("log EOF score %d, want %d, decoded=%v", got, want, decoded)
 				}
-				if st.HasAnyActiveByte(decoded, &maskRegexRuleCand) && !possibleRegexDocument(st, decoded, data) && rx.evalBytes(data) != 0 {
+				if st.HasAnyActiveByte(decoded, &maskRegexRuleCand) && !possibleRegexDocument(st, decoded, data) && secVecRuleDocSchema.EvalBytes(data).Score != 0 {
 					t.Fatalf("discarded regex score for %q, decoded=%v", input, decoded)
 				}
-				if st.HasAnyActiveByte(decoded, &maskCfgLogCand) && !possibleTrackLog(sc, decoded, data, e.flags.logEscapedSpace) && log.evalBytes(data) != 0 {
+				if st.HasAnyActiveByte(decoded, &maskCfgLogCand) && !possibleTrackLog(sc, decoded, data, e.flags.logEscapedSpace) && secVecConfigLogSchema.EvalBytes(data).Score != 0 {
 					t.Fatalf("discarded log score for %q, decoded=%v", input, decoded)
 				}
 			}
@@ -158,7 +157,6 @@ func TestEscapedLogGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sc.Close()
-	var log configLogTrackState
 	opts := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true, MaxDecodeBytes: 3 * configLogByteLimit, SkipLegacyMaterialize: true}
 	conf := `port=8000\nhost=local\nactive=true`
 	block := strings.Repeat(conf+`\n`, configJSONByteLimit/len(conf)+1)
@@ -201,7 +199,7 @@ func TestEscapedLogGate(t *testing.T) {
 				data = sc.NormBytes()
 			}
 			got := possibleTrackLog(sc, esc, data, e.flags.logEscapedSpace)
-			score := log.evalBytes(data)
+			score := secVecConfigLogSchema.EvalBytes(data).Score
 			if !got && score != 0 || !esc && (got != tc.keep || (score > 0) != tc.keep) {
 				t.Fatalf("prefix=%q len=%d decoded=%t gate=%t full=%d", data[:min(32, len(data))], len(data), esc, got, score)
 			}
@@ -227,7 +225,7 @@ func TestStructuredLogLineWindows(t *testing.T) {
 		{"Jan  1 10:20:30 " + pad + ": ok", true},
 	} {
 		checkScreenDocument(t, []byte(tc.line))
-		if got := isStructuredLogLineBounded([]byte(tc.line)); got != tc.want {
+		if got := secVecConfigLogSchema.EvalBytes([]byte(tc.line)).Score > 0; got != tc.want {
 			t.Errorf("match %t for %q", got, tc.line)
 		}
 	}
@@ -242,4 +240,102 @@ func TestDocumentSpaceOverflowAlignment(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Standalone lexer tests deliberately supply no stream projection.
+func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
+	return trackRegexDocument(nil, st, decoded, data)
+}
+func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
+	return trackLogDocument(nil, st, decoded, data, true)
+}
+
+// Independent byte-level oracle for the demand and prefilter tests.
+// Never linked by a serving executable.
+func trackRegexDocument(sc *ragel.Scratch, st *ragel.StreamStats, decoded bool, data []byte) bool {
+	trim, mask := &st.RawTrim, &st.RawByteMask
+	if decoded {
+		trim, mask = &st.NormTrim, &st.NormByteMask
+	}
+	active := mask
+	if decoded && !st.HasDecoded {
+		active = &st.RawByteMask
+	}
+	need := regexDemand(len(data), trim, mask, active)
+	if need == 0 || need == docLex {
+		return need == docLex
+	}
+	return need.atOrigin(sc, decoded, data, trim.FirstNonWS)
+}
+
+// A run of 65 whitespace bytes contains a complete four-byte probe
+// starting at a multiple of 62, even when the run begins just after a
+// probe. A hit only enables the full lexer, which resolves the actual gap.
+func possibleSpaceOverflow(data []byte) bool {
+	// Keep lookahead bounded by the raw lexer budget. Oversize
+	// documents may still contain a short block after trimming.
+	if len(data) > configLogByteLimit+configPendingSpace {
+		return true
+	}
+	const stride = configPendingSpace + 1 - 3
+	for i := 0; i <= len(data)-4; i += stride {
+		if trimWSLUT[data[i]] && trimWSLUT[data[i+1]] && trimWSLUT[data[i+2]] && trimWSLUT[data[i+3]] {
+			return true
+		}
+	}
+	return false
+}
+
+func possibleTrackLog(sc *ragel.Scratch, decoded bool, data []byte, escapedWS ragel.FlagID) bool {
+	tr := ragel.TrackRaw
+	if decoded {
+		tr = ragel.TrackDecoded
+	}
+	return trackLogDocument(sc, &sc.Stats, decoded, data, sc.TrackHasFlag(tr, escapedWS))
+}
+
+func trackLogDocument(sc *ragel.Scratch, st *ragel.StreamStats, decoded bool, data []byte, escapedSpace bool) bool {
+	trim, mask, spaces, maxWS := &st.RawTrim, &st.RawByteMask, st.Spaces, st.RawMaxWSRun
+	hasStats := st.BytesTotal > 0
+	if decoded {
+		trim, mask, spaces, maxWS = &st.NormTrim, &st.NormByteMask, st.NormSpaces, st.NormMaxWSRun
+		hasStats = st.HasDecoded && st.NormLen > 0
+	}
+	need := logDemand(len(data), spaces, trim, mask, escapedSpace)
+	gapHit := false
+	if need&docGap != 0 {
+		if hasStats {
+			gapHit = possibleSpaceOverflowStats(len(data), maxWS)
+		} else {
+			gapHit = possibleSpaceOverflow(data)
+		}
+	}
+	if need == docLex || gapHit {
+		return true
+	}
+	if need&^docGap == 0 {
+		return false
+	}
+	line := data[trim.FirstNonWS:]
+	switch need &^ docGap {
+	case docDate:
+		return line[4] == '-' && line[7] == '-' && line[13] == ':' && line[16] == ':'
+	case docTime, docLevel:
+		return need.atOrigin(sc, decoded, data, trim.FirstNonWS)
+	default:
+		return line[3] == ' ' && line[6] == ' ' && line[9] == ':' && line[12] == ':'
+	}
+}
+
+func (need documentDemand) atOrigin(sc *ragel.Scratch, decoded bool, data []byte, start int) bool {
+	if sc != nil {
+		tr := ragel.TrackRaw
+		if decoded {
+			tr = ragel.TrackDecoded
+		}
+		if ok, known := need.anchored(sc.ProjectLiterals(tr, len(data))); known {
+			return ok
+		}
+	}
+	return documentDemand(independentDocumentHead.Read(data[start:]))&need != 0
 }

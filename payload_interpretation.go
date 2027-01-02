@@ -160,19 +160,35 @@ type wholePayloadRank struct {
 	missingGrams bool
 }
 
-func (w *wholePayloadRank) observe(sc *ragel.Scratch, wire *PVec2x) {
-	w.wire = *wire
-	var views payloadReadings
+// Keep the decoder alias graph when copying independent summaries.
+// Equal contents are insufficient to share an interpretation.
+type interpretationInputs [len(payloadReadings{})]ragel.InterpretationStorage
+
+func (in *interpretationInputs) load(views *payloadReadings, src *ragel.Interpretations) {
 	for i := range views {
-		v, ok := sc.FieldView(ragel.FieldEncoding(i))
-		if !ok {
-			continue
-		}
-		if w.semantic != nil && i != 0 && v.Grams == nil {
-			w.missingGrams = true
-			return
+		mode := ragel.FieldEncoding(i)
+		v, _ := src.Read(mode, &in[i])
+		if i != 0 && src.SharesRaw(mode) {
+			v.Summary = views[0].Summary
+			if v.Mapping != nil && v.Mapping.Summary != nil {
+				v.Mapping.Summary = v.Summary
+			}
 		}
 		views[i] = v
+	}
+}
+
+func (w *wholePayloadRank) observe(src *ragel.Interpretations, wire *PVec2x, in *interpretationInputs) {
+	w.wire = *wire
+	var views payloadReadings
+	in.load(&views, src)
+	if w.semantic != nil {
+		for i := 1; i < len(views); i++ {
+			if src.Present(ragel.FieldEncoding(i)) && views[i].Grams == nil {
+				w.missingGrams = true
+				return
+			}
+		}
 	}
 	if t := views[0].Summary; t != nil {
 		w.syntax = DetectionSyntax{Track: StructureRaw, Languages: t.Languages, Alternatives: t.Alternatives, Status: t.Status, Bytes: t.Bytes, Processed: t.Processed}
@@ -186,44 +202,21 @@ func (w *wholePayloadRank) observe(sc *ragel.Scratch, wire *PVec2x) {
 	}
 }
 
-// Only the ranking path can discard impossible decodings. Diagnostics
-// still expose failed and unchanged views. Raw semantics always consume
-// the byte profile, but only decoded candidates use the gram bank.
-func (f segmentFlags) rankOptions(o ragel.SyntaxOptions, n int) ragel.SyntaxOptions {
-	o.FieldAlternatives &= f.wholeReadings(n)
-	o.FieldProfile = true
-	if o.FieldAlternatives == 0 {
-		o.FieldGrams = false
-	}
-	return o
+// PayloadRankInterpretationOptions selects the syntax facts used for ranking.
+// Set grid when the rank model uses grid coordinates.
+func PayloadRankInterpretationOptions(grid bool) ragel.SyntaxOptions {
+	return rankInterpretationOptions(grid)
 }
 
-// Bound the candidates before allocating or advancing their observers.
-// This is only a necessary condition for each whole-value interpretation.
-// The normal decoder, completeness checks and terminal selection still
-// run for every surviving possibility.
-func (f segmentFlags) wholeReadings(n int) ragel.FieldSet {
-	if f&segmentInspected == 0 {
-		return ragel.AllFieldEncodings
+// PayloadReadings groups field views by encoding. All views must be from the
+// same finished field and remain borrowed until its syntax state is reused.
+type PayloadReadings [len(PayloadInterpretations{})]ragel.FieldView
+
+// Selection reports viable readings, terminal choices and incomplete views.
+// Missing raw coverage counts as limited even if no other view was produced.
+func (r *PayloadReadings) Selection() (all, terminal, limited ragel.FieldSet) {
+	if r == nil {
+		return 0, 0, 1
 	}
-	var modes ragel.FieldSet
-	if f&segmentPercent != 0 && f&segmentOtherComponent == 0 {
-		modes |= 1<<ragel.FieldPercent | 1<<ragel.FieldDoublePercent
-		if f&segmentPlus != 0 {
-			modes |= 1 << ragel.FieldForm
-		}
-	}
-	if f&segmentReference != 0 {
-		modes |= 1 << ragel.FieldHTMLReferences
-	}
-	if f&segmentEscape != 0 {
-		modes |= 1 << ragel.FieldJSONString
-	}
-	// This view uses standard, padded Base64 after one percent layer.
-	// That layer cannot grow the input. Its byte count is also part
-	// of the final qualification, even if it made no substitutions.
-	if n >= 8 && f&segmentOtherBase64 == 0 && (n%4 == 0 || f&segmentPercent != 0) {
-		modes |= 1<<ragel.FieldPercentBase64 | 1<<ragel.FieldPercent
-	}
-	return modes
+	return (*payloadReadings)(r).selectViews()
 }

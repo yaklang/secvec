@@ -1,0 +1,136 @@
+id	owner	file	test	guard	diagnostic	behavior
+json-escape	new	coverage_json_test.go	TestCoverageJSONEscapedSpans	RawStart	JSON number event mapped to [%d,%d), expected [%d,%d)	JSON string numbers keep raw escape spans
+json-budget	new	coverage_json_test.go	TestCoverageJSONEventLimit	Dropped	JSON event budget leaked into framing: seen=%d consumed=%d facts=%+v	JSON event exhaustion preserves framing and counts drops
+json-owner	new	coverage_json_test.go	TestCoverageJSONNumberOwnership	Array	number %d lost its physical parent at step %d	Array numbers inherit the expected parent
+json-role	new	coverage_json_test.go	TestCoverageJSONNumberOwnership	Role	scalar and string roles collided at occurrence %d	Quoted and unquoted numbers retain separate roles
+dimensions	existing	coordinates_test.go	TestFeatureCoordinateInventory	Index	one-hot explanation mismatch d%d	One-hot vectors identify the correct explanation coordinate
+prefix	existing	coordinates_test.go	TestFeatureCoordinateInventory	Upgrade4x	coordinate %d crossed a public prefix	Upgrading a prefix retains exactly its covered coordinates
+business	existing	business_history_test.go	TestFeatureBusinessPatchControls	Incomplete	control alert=%t review=%t incomplete=%t attribution=%+v blocked=%t serialized=%t	Benign historical controls keep decisions and completeness
+detached	existing	business_history_test.go	TestFeatureBusinessPatchControls	DeepEqual	detached result differs with shadow enabled or invalid score: %v	Reuse preserves the detached public result
+cookie-key	existing	cookie_fields_test.go	TestFeatureCookieSlotOwnership	Duplicate	slot=%d key role=%d span=[%d,%d) duplicate=%t unknown=%t	Repeated cookie keys retain physical offsets and identity
+cookie-value	existing	cookie_fields_test.go	TestFeatureCookieSlotOwnership	Derived	slot=%d joined adjacent components or changed value	Cookie values keep a local decoded alphabet
+cookie-plus	existing	cookie_fields_test.go	TestFeatureCookieSlotOwnership	Numerator	form decoder leaked into cookie	Cookie plus remains a literal operator
+cookie-cap	existing	cookie_fields_test.go	TestFeatureCookieNameBudget	DuplicateUnknown	short-store slot %d duplicate=%t unknown=%t status=%d	A short name store marks uncertain duplicates explicitly
+cookie-lines	existing	cookie_fields_test.go	TestFeatureCookieLineRecovery	RawStart	value %d crossed lines or lost its role	A malformed line does not merge subsequent cookie fields
+set-cookie	existing	cookie_fields_test.go	TestFeatureCookieLineRecovery	Role	member %d wrong attribute scope	Reply attributes and cookie fields retain separate roles
+target	new	coverage_http_test.go	TestCoverageHTTPRequestTargets	RawEnd	target ownership: paths=%d status=%d	Absolute and origin targets end at the raw query delimiter
+query-span	new	coverage_http_test.go	TestCoverageHTTPRequestTargets	RawStart	target field %d role=%d interval=[%d,%d) expected start=%d	Bare and repeated query fields preserve physical coordinates
+query-delim	new	coverage_http_test.go	TestCoverageHTTPRequestTargets	ContainsByte	escaped query field changed framing on occurrence %d	Escaped query separators cannot create new fields
+message-end	new	coverage_http_test.go	TestCoverageHTTPMessageReuse	Consumed	message %d consumed %d/%d status=%d	A cursor consumes exactly one framed message
+direction	new	coverage_http_test.go	TestCoverageHTTPMessageReuse	RawStart	message %d inherited an earlier direction or role	Request and response values stay in the owning message
+plus-reset	new	coverage_http_test.go	TestCoverageHTTPMessageReuse	ContainsByte	message %d inherited the preceding decoder	The next message selects its own plus semantics
+response-flags	new	coverage_http_test.go	TestCoverageHTTPMessageReuse	NoBody	message %d retained no-body or attribute state	Reply body suppression and attributes reset together
+cookie-saturation	new	coverage_http_test.go	TestCoverageCookieLedgerCapacity	DuplicateUnknown	exact-name slot %d unknown=%t duplicate=%t status=%d	The sixty-fifth name cannot evict an earlier exact duplicate
+cookie-retain	new	coverage_http_test.go	TestCoverageCookieLedgerCapacity	RawEnd	name budget changed a committed value at %d	Name saturation preserves committed cookie values
+chunk-span	new	coverage_http_test.go	TestCoverageHTTPChunkCutMatrix	Discontinuous	chunk envelope slot=%d got [%d,%d) width=%d discontinuous=%t want [%d,%d)	A transfer split changes only intersecting field envelopes
+chunk-decode	new	coverage_http_test.go	TestCoverageHTTPChunkCutMatrix	Expr	chunk boundary changed the decoded word or arithmetic	An escape or expression split across chunks stays in its field
+sequence	new	coverage_reuse_test.go	TestCoverageHTTPRepeatedFields	DimBracketNesting	repeated slot %d of %d wrong order, role or depth %g	Repeated values retain physical order, nesting and role
+ws-reuse	new	coverage_reuse_test.go	TestCoverageHTTPRepeatedFields	DeepEqual	repeated fields changed under reuse on pass %d	Fresh and reused workspaces agree at commit boundaries
+headers	new	coverage_reuse_test.go	TestCoverageHTTPHeaderReuse	DeepEqual	header or response data crossed messages on pass %d	Reused header and reply state matches a fresh dissection
+reply-code	new	coverage_reuse_test.go	TestCoverageHTTPHeaderReuse	Dim2xHTTPStatus2xx3xx	wrong response attached on pass %d	The status coordinate follows the paired reply
+header-isolation	new	coverage_reuse_test.go	TestCoverageHTTPHeaderReuse	DimNumericPurity	header acquired query evidence on pass %d	Changing a header cannot alter the numeric query field
+field-loc	new	coverage_reuse_test.go	TestCoverageHTTPQueryCookieBodyIsolation	Dim2xParamLocCode	duplicate content lost location %v or its own projection	Query, cookie and form occurrences keep independent locations
+field-prefix	new	coverage_reuse_test.go	TestCoverageHTTPQueryCookieBodyIsolation	Float32bits	same raw spelling differs across roles at coordinate %d	Identical field content has bit-identical payload coordinates
+json-cost	existing	json_fields_test.go	TestFeatureJSONChildProjection	JoinedBytes	shared prefix accounting %+v, want raw=%d derived=%d shared=%d steps=%d	Raw and decoded JSON text account for their shared prefix once
+json-expression	existing	json_fields_test.go	TestFeatureJSONChildProjection	RawEnd	bad mapped addition %+v	A transformed JSON expression maps back to its original source
+json-path	existing	json_fields_test.go	TestFeatureJSONReferenceScopes	Name	wrong lexical parent for value=%d	A JSON child retains the proper lexical parent
+json-repair	existing	json_fields_test.go	TestFeatureJSONRecovery	RawStart	lost good sibling at [%d,%d), status=%d	An undamaged JSON sibling retains its own span after a local error
+carry	existing	stream_state_test.go	TestFeatureFieldCarry	Fields	carry entered the next transport field	Starting the next field clears pending lexical and decoder state
+escape-end	existing	stream_state_test.go	TestFeatureFieldCarry	Recovered	truncated escape reported as complete: %d	Incomplete escapes report invalid and recovered
+pending	existing	stream_state_test.go	TestFeaturePendingAndEOF	Pending	unconfirmed word committed before right boundary	A pending word cannot start an island before its boundary
+word-eof	existing	stream_state_test.go	TestFeaturePendingAndEOF	IslandStarts	pending final word did not commit exactly once: %+v	A final word is committed once without starting a call
+overflow	existing	stream_state_test.go	TestFeatureResourceRecovery	Overflow	local failure or budget leaked: status=%d stats=%+v	A local resource limit is explicit and allows forward recovery
+choice	existing	stream_state_test.go	TestFeatureRoleDependencies	Get:known	choice=%t known=%t	Committed parent facts select the intended child view
+work	existing	stream_state_test.go	TestFeatureBoundedWorkAndAllocation	MatcherSteps	unexpected work for %d copies of %q: %+v	Only subscribed words and structures drive the stream
+noalloc	existing	stream_state_test.go	TestFeatureBoundedWorkAndAllocation	AllocsPerRun:n	steady-state allocations=%g	The warmed stream allocation test checks the zero bound
+group	existing	stream_state_test.go	TestFeatureBoundedEvidence	GrammarGrouped	wrong grouped expression %+v	A grouped expression keeps a valid child reference
+framed-cost	existing	protocol_fields_test.go	TestFeatureFramedPayloadParity	MatcherSteps	matcher or island restarted: %+v want steps=%d	Framed text and independent payload use the same matcher and island work
+parameter	existing	protocol_fields_test.go	TestFeatureParameterOwnership	RawStart	field %d role=%d span=[%d,%d) expected role=%d start=%d	Query and form fields retain separate role, view and span
+separator	existing	protocol_fields_test.go	TestFeatureParameterOwnership	ContainsByte	encoded separator changed the assignment: bytes=%d	Decoded separators remain in the assigned value
+assignment	existing	protocol_fields_test.go	TestFeatureParameterOwnership	Assignments	key assignment %+v	Assignment count and the right-hand arithmetic value agree
+decoder-reset	existing	protocol_fields_test.go	TestFeatureParameterOwnership	Recovered	decoder recovery transform=%d next status=%d	A malformed encoding is local to its owning field
+plus	existing	protocol_fields_test.go	TestFeatureRoleSpecificPlus	Reductions	role=%d literal or escaped plus used the wrong grammar	Literal and percent-derived plus follow the carrier contract
+nesting	existing	vector_test.go	TestFeatureStructureReadout	DimBracketNesting	nesting=%g want %g	Balanced local structures project to the nesting coordinate
+batch	existing	vector_test.go	TestFeatureBatchCoordinates	ToPVec	batch or nested prefixes changed in lane %d	Vector tiers and batch lanes share stable prefixes
+entropy	existing	vector_test.go	TestFeatureBatchCoordinates	DimShannonEntropy	lane %d length or entropy not computed over its complete byte interval	Analytic entropy and length derive from the complete input
+http-depth	existing	vector_test.go	TestFeatureHTTPFieldReadout	DimBracketNesting	depth=%g location=%g context=%g	A complete HTTP field contributes role, context and depth
+response	existing	vector_test.go	TestFeatureResponseReadout	Vec2x	status %d d%d pair=%g response=%g want %g	Paired and independent responses expose the expected status coordinates
+quantize	existing	vector_test.go	TestFeatureAllTierQuantization	Abs	d%d packed=%d unpacked=%g	Quantization respects clamping and the half-step bound
+quant-prefix	existing	vector_test.go	TestFeatureAllTierQuantization	len	dimension %d changed under narrower prefix	Narrower tiers preserve shared quantized coordinates
+decimal-split	existing	decimal_history_test.go	TestFeatureDecimalIdentityBySplit	DeepEqual	different constant or spans at split=%d	Chunking does not change numeric facts, work or events
+decimal-truth	existing	decimal_history_test.go	TestFeatureHistoricalDecimalRelations	Unknown	truth %+v want true=%d false=%d unknown=%d	The comparison result distinguishes true, false and unknown
+decimal-width	existing	decimal_history_test.go	TestFeatureWideDecimalProvenance	Known	wide number %+v	An unrepresentable constant retains its span and remains unknown
+view-mask	new	coverage_payload_test.go	TestCoveragePayloadViewOrigins	Mask	declared transform differs: view=%d bytes=%d want=%d transform=%d	Derived statistics describe emitted bytes for the selected transform
+view-cost	new	coverage_payload_test.go	TestCoveragePayloadViewOrigins	MatcherSteps	shared prefix length=%d want=%d matcher=%d	Raw and derived text match once over their shared prefix
+quote-origin	new	coverage_payload_test.go	TestCoveragePayloadQuotedOrigins	RawStart	quoted span detached: view=[%d,%d) wire=[%d,%d)	Decoded quotes retain half-open wire coordinates
+operator-gap	new	coverage_payload_test.go	TestCoveragePayloadOperatorGaps	Gaps	effective arithmetic gaps=%d want %d, constant=%+v	Arithmetic distinguishes literal and transformed whitespace
+operator-span	new	coverage_payload_test.go	TestCoveragePayloadOperatorGaps	RawStart	operator evidence lost source interval or operands: %+v	The operator owns precisely its raw encoded interval
+wide-match	new	coverage_payload_test.go	TestCoveragePayloadWideWords	matches	maximum word at cut=%d matched=%t events=%d	Maximum-width terms respect lexical boundaries at every split
+wide-origin	new	coverage_payload_test.go	TestCoveragePayloadWideWords	Class	wide-word circular span changed at cut=%d	A folded maximum-width word keeps its class and span
+lane-reset	new	coverage_payload_test.go	TestCoveragePayloadHistogramEdges	DimNumericPurity	short or repeated lane acquired stale counts	Alternating histogram lanes retain no stale purity or counts
+histogram	new	coverage_payload_test.go	TestCoveragePayloadHistogramEdges	DimShannonEntropy	histogram n=%d lane=%d entropy=%g want=%g	Analytic entropy and log length hold around count boundaries
+lane-parity	new	coverage_payload_test.go	TestCoveragePayloadHistogramEdges	EmbedPayload2x	scalar and batch projections disagree in lane %d	Scalar and batch payload prefixes agree at histogram edges
+gap-span	existing	framing_test.go	TestFeatureChunkedCoordinates	Operator	operator lost its original gap: %+v	The arithmetic operator in a chunked body keeps its own wire gap
+truncated	existing	framing_test.go	TestFeatureTruncationKeepsPrefix	Partial	prefix lost: status=%d query=%d cookie=%d consumed=%d	A short body retains committed query and cookie fields
+head	existing	framing_test.go	TestFeatureHeaderBodyReferences	Framing	framing=%d status=%d consumed=%d tail=%d	Header framing does not consume the body
+dispatch	existing	framing_test.go	TestFeatureHeaderBodyReferences	active	reference %d enabled=%t known=%t want active=%d	A declared body reference activates only the selected branch
+word-class	existing	subscriptions_test.go	TestFeatureLexicalSubscriptions	Word	stale label, duplicate dispatch or bad offset %+v	Matching subscriptions dispatch once at the correct boundary
+word-cost	existing	subscriptions_test.go	TestFeatureLexicalSubscriptions	MatcherSteps	word-only matcher steps=%d, want %d	Word subscriptions share one matcher step per input byte
+binding	existing	subscriptions_test.go	TestFeatureBoundedCallSubscriptions	Class	relation used a different head %+v	A relation requires its labels on the same call head
+call-cost	existing	subscriptions_test.go	TestFeatureBoundedCallSubscriptions	MatcherSteps	role %d matcher steps=%d, want %d	Call subscriptions reuse the original matcher
+child	existing	subscriptions_test.go	TestFeaturePartialParentKeepsChild	Head	detached or incorrectly decoded child %+v	A completed child maintains its own head under a truncated parent
+occurrence	existing	detector_trace_test.go	TestFeatureRetainedFieldIdentity	Occurrence	slot=%d occurrence=%d container=%s component=%s	Trace retention preserves occurrence number and container
+trace-reset	existing	detector_trace_test.go	TestFeatureRetainedFieldIdentity	EntityBytes	workspace retained prior message state	Reset drops earlier chunk and cookie metadata
+piece-map	existing	detector_trace_test.go	TestFeatureSourceAcrossChunks	DeepEqual	chunk ranges=%+v want %+v ok=%t	A logical range maps to the expected discontiguous source pieces
+scalar-bits	existing	detector_trace_test.go	TestFeatureScalarBitsByRole	Float32bits	role=%s length=%d d%d payload=%08x field=%08x slot=%08x	Scalar field and payload coordinates agree bit for bit
+limits	existing	detector_trace_test.go	TestFeatureDetectorBudgetAndReuse	OmittedFields	limit lost coverage: incomplete=%t review=%t alert=%t omitted=%d	Omitted fields cannot certify complete inspection
+warm-alloc	existing	detector_trace_test.go	TestFeatureDetectorBudgetAndReuse	AllocsPerRun:n	warm detector allocations=%g want 0	The warm detector contract checks zero allocations
+multipart	existing	detector_trace_test.go	TestFeatureMultipartOwnership	PositionRole	part %d role=%s loc=%s	File and text fields retain their own roles and location
+part-reset	existing	detector_trace_test.go	TestFeatureMultipartOwnership	PositionRole	declared text field %d inferred container=%s role=%s	A declared plain body cannot inherit multipart scope
+selection	existing	detector_trace_test.go	TestFeatureSelectionCoverage	SelectionCapped	top-k coverage capped=%t incomplete=%t scan=%t verified=%t selected=%d trace=%d	Top-k selection does not certify a full examination
+omission	existing	detector_trace_test.go	TestFeatureSelectionCoverage	VerifiedBusinessRead	omission incorrectly certified: incomplete=%t omitted=%d swept=%t	Omitted work is visible in coverage
+mapped-limit	existing	detector_trace_test.go	TestFeatureBoundedSourceMapping	DeepEqual	unmapped tail was returned as a complete wire range	A mapping limit never presents a partial prefix as complete
+arithmetic	existing	partial_ast_test.go	TestFeatureExactArithmetic	Numerator	wrong expression summary %+v, expected %+v	Operator precedence and exact arithmetic produce the expected value
+materialize	existing	partial_ast_test.go	TestFeatureExactArithmetic	EvidenceOutput:DeepEqual	materialization or chunking changed reductions, spans or work	Evidence and tree agree under arbitrary cuts
+head-args	existing	partial_ast_test.go	TestFeatureLocalCallWitness	GrammarArguments	head or arguments detached from call: %+v %+v %+v	Arguments, call and word ID belong to the same local node
+heads	existing	partial_ast_test.go	TestFeatureLocalCallWitness	NetworkCall	network heads=%v want %v, starts=%d	Independent call heads cannot combine their labels
+decimal-value	existing	decimal_history_test.go	TestFeatureDecimalIdentityBySplit	Denominator	got %+v want %s	Finite constants match an independent rational oracle
+json-depth	new	coverage_json_test.go	TestCoverageJSONDepthReset	Overflow	JSON depth limit step=%d deep=%t status=%d consumed=%d	A finite JSON depth limit signals overflow while consuming the document
+json-after	new	coverage_json_test.go	TestCoverageJSONDepthReset	Complete	valid JSON after depth limit lost completion, step=%d	A shallow document completes after an overflowing one
+header-token	new	coverage_carriers_test.go	TestCoverageHTTPHeaderBinding	Framing	header fact mismatch known=%t form=%t body=%d	Header names match a complete folded token with an exact body boundary
+media-branch	new	coverage_carriers_test.go	TestCoverageHTTPHeaderBinding	form	header activated wrong body at stride %d, form=%d text=%d	Only the declared header can activate the form production
+media-view	new	coverage_carriers_test.go	TestCoverageHTTPHeaderBinding	FormView	form lost its media-selected view at stride %d	Form media activates the matching decoder and raw extent
+media-reset	new	coverage_carriers_test.go	TestCoverageHTTPHeaderBinding	RawStart	plain body inherited a preceding media type at stride %d	A plain body after a form retains its own bytes
+standalone	new	coverage_carriers_test.go	TestCoverageHTTPExpressionCarriers	Reductions	standalone arithmetic does not implement precedence: %+v	A complete payload uses multiplication before addition
+carrier-fold	new	coverage_carriers_test.go	TestCoverageHTTPExpressionCarriers	Reductions	carrier changed expression ownership, precedence or validity at [%d,%d)	Query and form keys, values, cookies and both bodies preserve precedence
+carrier-root	new	coverage_carriers_test.go	TestCoverageHTTPExpressionCarriers	Operator	carrier lost the addition source or its two committed operands at [%d,%d)	Carrier arithmetic references its own operands and operator spelling
+list-refs	new	coverage_islands_test.go	TestCoveragePayloadArgumentLists	GrammarArguments	argument list crossed a call boundary at node %d	Each nested argument group references its own lexical call
+list-head	new	coverage_islands_test.go	TestCoveragePayloadArgumentLists	NetworkCall	head or argument ownership mismatch, got %v want %v	Repeated and quoted arguments cannot supply a neighboring call head
+list-eof	new	coverage_islands_test.go	TestCoveragePayloadArgumentLists	Recovered	partial argument did not leave local recovery status	An unclosed sibling leaves a local recovery signal
+word-overlap	new	coverage_islands_test.go	TestCoveragePayloadOverlappingWords	RawStart	overlapping word %d lost identity at cut %d	Inner, terminal and full-field words keep independent spans
+word-union	new	coverage_islands_test.go	TestCoveragePayloadOverlappingWords	MatcherSteps	overlapping terminal at split %d words=%b classes=%d cost=%d	Overlapping subscriptions share one match step and no islands
+transform-limit	new	coverage_islands_test.go	TestCoveragePayloadDerivedBudget	Transform	derived byte budget at split %d, emitted=%d flags=%d	Exact and clipped derived byte counts at an escaped boundary
+transform-reset	new	coverage_islands_test.go	TestCoveragePayloadDerivedBudget	JoinedBytes	previous decode budget crossed a workspace reset	A fresh workspace forgets earlier decoding budgets
+in-place	new	coverage_reuse_test.go	TestCoverageHTTPInPlaceEdits	DimNumericPurity	edit %d slot %d retained the preceding shape	Replacing bytes at fixed offsets updates shape and numeric purity
+in-place-explain	new	coverage_reuse_test.go	TestCoverageHTTPInPlaceEdits	DimBracketNesting	stale nesting explanation for edit %d slot %d	Changed input removes stale nesting explanations
+field-entropy	new	coverage_reuse_test.go	TestCoverageHTTPFieldHistogram	DimShannonEntropy	field width %d occurrence %d failed independent histogram check	Form fields obey independent analytical length and entropy oracles
+json-word	new	coverage_json_test.go	TestCoverageJSONWordBoundaries	NetworkCall	JSON word or call inherited a neighboring component at %d	A JSON key or sibling cannot donate a call to another string
+json-joined	new	coverage_json_test.go	TestCoverageJSONWordBoundaries	JoinedBytes	identical JSON view work raw=%d derived=%d joined=%d matcher=%d	Unescaped sibling fields share their complete raw views
+json-number	new	coverage_json_test.go	TestCoverageJSONSharedEvents	count	identical numeric evidence delivered %d times, raw=%d derived=%d	A literal JSON prefix keeps one physical suffix number with both views
+unicode-mask	new	coverage_payload_test.go	TestCoveragePayloadPlainUnicodeViews	Transform	unescaped Unicode did not retain its alphabet: raw=%d derived=%d status=%d	Valid literal UTF-8 retains byte counts and byte alphabet
+unicode-cost	new	coverage_payload_test.go	TestCoveragePayloadPlainUnicodeViews	MatcherSteps	identity view raw=%d derived=%d joined=%d matcher=%d	An unchanged literal UTF-8 scalar does not split its matcher
+neighbor	new	coverage_patches_test.go	TestCoverageHTTPBusinessNeighbors	coverageAlphabet	neighbor changed the middle occurrence, relative span=[%d,%d) decoded=%d	The middle of three equal benign controls keeps its own span and decoded alphabet
+neighbor-reuse	new	coverage_patches_test.go	TestCoverageHTTPBusinessNeighbors	Fields	reused neighbor differs in field %d	Equal controls have identical public results under workspace reuse
+fixed-prefix	new	coverage_carriers_test.go	TestCoverageHTTPFixedPrefix	Partial	fixed body cut %d status=%d consumed=%d	Every incomplete prefix keeps explicit partial status
+fixed-pair	new	coverage_carriers_test.go	TestCoverageHTTPFixedPrefix	RawStart	body cut %d lost the completed first pair	A committed form pair survives truncation of a later one
+reply-reset	new	coverage_carriers_test.go	TestCoverageHTTPFixedPrefix	FormValue	reply retained a partial request after cut %d	Partial body state cannot enter a later response
+eof-call	new	coverage_carriers_test.go	TestCoverageHTTPCloseDelimited	Call	terminal body lost its call at step %d fields=%d status=%d	The response body commits its ending call for either terminal mode
+eof-span	new	coverage_carriers_test.go	TestCoverageHTTPCloseDelimited	RawEnd	final response call spans include header or framing bytes	The call ending on the last byte excludes framing
+nibbles	new	coverage_payload_test.go	TestCoveragePayloadPercentAlphabet	Transform	wrong low nibble %d in view %d	All low nibbles decode to the expected ASCII alphabet in both cases
+nibble-reset	new	coverage_payload_test.go	TestCoveragePayloadPercentAlphabet	Transform	malformed escape %d contaminated adjacent field or lacked status=%d	Invalid or incomplete digit pairs recover before the next field
+batch-bits	new	coverage_vectors_test.go	TestCoverageBackendVectorReadouts	Float32bits	reused batch width %d lane %d changed nested coordinate %d	Reused output buffers preserve bit-exact nested prefixes at alternating widths
+no-context	new	coverage_vectors_test.go	TestCoverageBackendVectorReadouts	wide	payload acquired context coordinate %d	The isolated payload has no HTTP or transport coordinates
+json-bits	new	coverage_vectors_test.go	TestCoverageBackendVectorReadouts	Float32bits	JSON and standalone payload differ in shared coordinate %d	JSON string fields share all payload coordinates before HTTP context
+caption-span	new	coverage_patches_test.go	TestCoverageJSONAdjacentCaption	RawStart	caption aliased the thumbnail or equal adjacent string at %d	A thumbnail's caption retains its owned extent beside an equal alternative string
+caption-key	new	coverage_patches_test.go	TestCoverageJSONAdjacentCaption	Name	caption did not retain its direct member at %d	The adjacent caption retains its direct JSON key at every UTF-8 split
+unicode-facts	new	coverage_payload_test.go	TestCoveragePayloadPlainUnicodeViews	derived	unescaped facts changed after normalizing the view ID, boundaries=%x/%x	An unchanged scalar has equivalent committed facts after normalizing the view ID

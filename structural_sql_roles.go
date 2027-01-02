@@ -73,9 +73,9 @@ func sqlRoleBlock(v []float32, t *ragel.SyntaxSummary, r *ragel.SQLRelations) {
 	}
 }
 
-func (m *SQLRoleVector) project(sc *ragel.Scratch, tracks *[structureTracks]*ragel.SyntaxSummary, raw *ragel.SQLRelations) {
+func (m *SQLRoleVector) project(facts *ragel.SyntaxFacts, tracks *[structureTracks]*ragel.SyntaxSummary, raw *ragel.SQLRelations) {
 	m.observe(StructureRaw, tracks[StructureRaw], raw)
-	m.observe(StructureField, tracks[StructureField], sc.FieldSQLRelations())
-	m.observe(StructureNormalized, tracks[StructureNormalized], sc.SQLRelations(ragel.TrackDecoded))
-	m.observe(StructureBase64, tracks[StructureBase64], sc.SQLRelations(ragel.TrackBase64))
+	m.observe(StructureField, tracks[StructureField], facts.Field.SQL.Copy())
+	m.observe(StructureNormalized, tracks[StructureNormalized], facts.Decoded.SQL.Copy())
+	m.observe(StructureBase64, tracks[StructureBase64], facts.Base64.SQL.Copy())
 }

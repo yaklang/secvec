@@ -4,8 +4,6 @@ package secvec
 
 import (
 	"errors"
-
-	"github.com/yaklang/minirehs/ragel"
 )
 
 // SetEdgeSampleLimit adds the first n admitted field ordinals to the
@@ -29,21 +27,6 @@ type edgeSampleSlot struct {
 	index   int
 	prefix  [88]float32
 	content ContentProfile
-}
-
-func (s *edgeSampling) retain(w *HTTPRegionWorkspace, index int, v *PVec2x, st *ragel.StreamStats, slot int, kept bool) {
-	m := &w.views.fields[index]
-	if m.component != httpValueOnly || m.broken || m.conflict || m.truncated || m.overflow {
-		return
-	}
-	s.slots = append(s.slots, edgeSampleSlot{index: index})
-	dst := &s.slots[len(s.slots)-1]
-	copy(dst.prefix[:], v[:88])
-	if kept {
-		dst.content = w.content.values[slot].Raw
-	} else {
-		w.describeField(&dst.content, index, v, st)
-	}
 }
 
 // Finalize peers only after all N fields have contributed to totals.

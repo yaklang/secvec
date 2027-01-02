@@ -2,6 +2,8 @@ package secvec
 
 import (
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // A prefix only wakes the reducer. Each track must finish the entire
@@ -9,8 +11,9 @@ import (
 func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	result := b.Reg("scalar_launch")
 	m.spec.regs.scalarLaunch = result
+	navResult := m.spec.regs.scalarNavBehavior
 	id := b.RegisterTrackState("scalar_launch", false, func() ragel.TrackState {
-		return &launchState{result: result}
+		return &launchState{result: result, navResult: navResult}
 	})
 	unboundedPOSIX := []string{"/bin/", "/usr/bin/"}
 	for _, interp := range [...]string{"python", "pypy", "perl"} {
@@ -29,23 +32,19 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		"java_tool_options=", "jdk_java_options=", "_java_options=", "bash_env=", "git_ssh_command=",
 	}
 	runUnbounded := func(c *ragel.ActionCtx) {
-		buf := c.TrackBytes()
-		if len(buf) > 512 {
+		if c.TrackLen() > 512 {
 			return
 		}
-		probe := launchState{result: result}
-		for i := c.MatchEnd(); i < len(buf); i++ {
-			if !probe.step(buf, i, buf[i]) {
-				return
-			}
-		}
-		if c.Track() != ragel.TrackDecoded {
-			probe.OnEOF(c)
+		mb := c.MatchedBytes()
+		if len(mb) != c.MatchEnd() || len(mb) > 512 {
 			return
 		}
 		c.EnterSubMachine(id)
+		s := c.TrackState(id).(*launchState)
+		s.n = copy(s.buf[:], mb)
 	}
 	b.OnPrefix(ragel.PrefixSOI, false, runUnbounded, unboundedPOSIX...)
+	b.OnPrefix(ragel.PrefixSOI, true, runUnbounded, `c:\`, "c:/", `d:\`, "d:/")
 	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, runUnbounded, rawEnv...)
 	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskDecoded, false, runUnbounded, decEnv...)
 
@@ -53,6 +52,7 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	// production always takes arguments. Keep POSIX commands case-exact
 	// so capitalized English prose stays inside C99 Batch8.
 	var boundedPOSIX []string
+	var boundedPOSIXPlus []string
 	for _, name := range [...]string{
 		".", "gs", "sh", "su", "cat", "ps", "ls", "nc", "ncat", "netcat",
 		"tar", "zip", "sendmail", "find", "sed", "awk", "gawk", "convert", "magick", "expect", "tclsh",
@@ -63,51 +63,64 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		"host", "dig", "nslookup", "ping", "ping6", "getent", "git",
 	} {
 		boundedPOSIX = append(boundedPOSIX, name+" ", name+"\t")
+		if len(name) >= 2 {
+			boundedPOSIXPlus = append(boundedPOSIXPlus, name+"+")
+		}
 	}
 	var boundedCaseless []string
+	var boundedCaselessPlus []string
 	for _, name := range [...]string{"dir", "reg", "dir.exe", "reg.exe"} {
 		boundedCaseless = append(boundedCaseless, name+" ", name+"\t")
+		boundedCaselessPlus = append(boundedCaselessPlus, name+"+")
 	}
 	for _, name := range [...]string{
-		"cmd", "curl", "whoami", "ipconfig", "tasklist", "net", "net1", "netstat", "regsvr32", "type", "wmic", "powershell", "pwsh",
+		"cmd", "curl", "whoami", "ipconfig", "systeminfo", "hostname", "tasklist",
+		"quser", "qwinsta", "qprocess", "query", "schtasks", "sc",
+		"net", "net1", "netstat", "regsvr32", "type", "wmic", "powershell", "pwsh",
 		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
 		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil",
 	} {
 		boundedCaseless = append(boundedCaseless, name+" ", name+"\t", name+".exe ", name+".exe\t")
+		boundedCaselessPlus = append(boundedCaselessPlus, name+"+", name+".exe+")
 	}
 	runBounded := func(c *ragel.ActionCtx) {
-		buf, z := c.TrackBytes(), c.MatchEnd()
-		if z < 2 || z > len(buf) || len(buf) > 512 {
+		mb, z := c.MatchedBytes(), c.MatchEnd()
+		if z < 2 || len(mb) != z || c.TrackLen() > 512 {
 			return
 		}
-		if c.Track() == ragel.TrackDecoded && !decodedLaunchPossible(c, buf[:z-1]) {
+		if c.Track() == ragel.TrackDecoded && !decodedLaunchPossible(c, mb[:z-1]) {
 			return
 		}
-		probe := launchState{result: result}
-		if !probe.word(buf, buf[:z-1]) {
+		probe := launchState{result: result, navResult: navResult}
+		probe.n = copy(probe.buf[:], mb)
+		if !probe.word(probe.buf[:z], probe.buf[:z-1]) {
 			return
 		}
 		probe.start = z
-		for i := z; i < len(buf); i++ {
-			if !probe.step(buf, i, buf[i]) {
-				return
-			}
-		}
-		if c.Track() != ragel.TrackDecoded {
-			probe.OnEOF(c)
-			return
-		}
 		c.EnterSubMachine(id)
 		s := c.TrackState(id).(*launchState)
-		if !s.word(buf, buf[:z-1]) {
-			s.phase = launchRejected
-			c.ParkSubMachine(id)
+		*s = probe
+	}
+	runBoundedPlus := func(c *ragel.ActionCtx) {
+		mb, z := c.MatchedBytes(), c.MatchEnd()
+		if z < 3 || len(mb) != z || c.TrackLen() > 512 {
 			return
 		}
-		s.start = z
+		probe := launchState{result: result, navResult: navResult, plusOnly: true}
+		probe.n = copy(probe.buf[:], mb)
+		probe.buf[z-1] = ' '
+		if !probe.word(probe.buf[:z], probe.buf[:z-1]) {
+			return
+		}
+		probe.start = z
+		c.EnterSubMachine(id)
+		s := c.TrackState(id).(*launchState)
+		*s = probe
 	}
 	b.OnPrefix(ragel.PrefixSOI, false, runBounded, boundedPOSIX...)
 	b.OnPrefix(ragel.PrefixSOI, true, runBounded, boundedCaseless...)
+	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, runBoundedPlus, boundedPOSIXPlus...)
+	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, true, runBoundedPlus, boundedCaselessPlus...)
 }
 
 // Each accepting alternative of these productions requires an option.
@@ -118,21 +131,22 @@ func decodedLaunchPossible(c *ragel.ActionCtx, program []byte) bool {
 	switch string(program) {
 	case "ls", "tar", "find", "expect":
 		st := c.Stats()
-		n := len(c.TrackBytes())
-		if !st.HasDecoded || st.NormLen != n || st.BytesTotal != len(c.RawInput()) || maskHas(&st.NormByteMask, '-') {
+		n := c.TrackLen()
+		rawLen := c.RawLen()
+		if !st.HasDecoded || st.NormLen != n || st.BytesTotal != rawLen || maskHas(&st.NormByteMask, '-') {
 			return true
 		}
 		_, end := c.Scratch().NormRawRange(n-1, n)
-		return end != len(c.RawInput())
+		return end != rawLen
 	}
 	return true
 }
 
 const (
-	launchPipeline int32 = iota + 1
-	launchCommand
-	launchProcess
-	launchAddress
+	launchPipeline = fielddecision.PipelineArgument
+	launchCommand  = fielddecision.CommandArgument
+	launchProcess  = fielddecision.ExpressionArgument
+	launchAddress  = fielddecision.AddressArgument
 )
 
 type launchPhase uint8
@@ -141,60 +155,62 @@ const (
 	launchProgram launchPhase = iota
 	launchDuration
 	launchSignal
-	launchOptionValue
-	launchTransfer
-	launchMethod
-	launchData
-	launchDestination
-	launchPipe
-	launchReceiver
-	launchCopy
-	launchCopyPipe
-	launchStdin
 	launchOption
 	launchOperand
-	launchNetwork
-	launchCount
-	launchTarget
 	launchDelay
 	launchHost
 	launchPort
-	launchSave
-	launchAnd
-	launchFileReceiver
-	launchFile
 	launchArguments
+	launchPhrase
 	launchShellTail
 	launchInput
 	launchRoot
-	launchSource
 	launchDone
 	launchRejected
 )
 
 type launchState struct {
 	result                ragel.RegID
-	start                 int
+	navResult             ragel.RegID
+	start, n              int
 	phase                 launchPhase
 	program               string
 	role                  int32
 	quote                 byte
-	wrapped               bool
+	wrapped, preserveCase bool
 	closed                bool
-	output, outputEnd     uint16
+	plusOnly              bool
+	output                uint16
 	settingAt, settingEnd uint16
-	script                inlineCall
+	phrase                ragel.PhraseReader
 	args                  launchArgs
+	buf                   [512]byte
 }
 
-func (s *launchState) Reset() { *s = launchState{result: s.result} }
+func (s *launchState) Reset() { *s = launchState{result: s.result, navResult: s.navResult} }
 
 func launchSeparator(ch byte) bool {
 	return ch == ' ' || ch == '\t' || ch == '|' || ch == ';' || ch == '&'
 }
 
 func (s *launchState) Step(c *ragel.ActionCtx, ch byte) bool {
-	if s.step(c.TrackBytes(), c.MatchStart(), ch) {
+	i := c.MatchStart()
+	if i >= len(s.buf) {
+		s.phase = launchRejected
+		return false
+	}
+	if s.plusOnly {
+		if ch == ' ' {
+			s.phase = launchRejected
+			return false
+		}
+		if ch == '+' {
+			ch = ' '
+		}
+	}
+	s.buf[i] = ch
+	s.n = i + 1
+	if s.step(s.buf[:s.n], i, ch) {
 		return true
 	}
 	// A parked track still receives OnEOF. Do not interpret the
@@ -214,38 +230,19 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 		s.phase, s.role = launchInput, launchCommand
 		return true
 	}
-	// Do not let an inner call terminate the quoted script or let a
-	// closed argument absorb text from the next token.
-	script := s.phase == launchOperand && s.program != "shell" && s.program != "windows"
+	// A compiled argument production has exclusive ownership through EOF.
+	if s.phase == launchPhrase {
+		return s.phrase.Put(ch) || s.preserveCase
+	}
 	if s.quote != 0 {
-		if ch == s.quote && (!script || s.script.depth == 0 && s.script.quote == 0) {
+		if ch == s.quote {
 			s.quote, s.closed = 0, true
 			return true
 		}
-		if script {
-			return s.script.step(s.program, b, i, ch)
-		}
-		return s.phase != launchTransfer || ch != ' ' && ch != '\t' && ch != '|'
-	}
-	if script && !s.closed {
-		firstQuote := i == s.start && (ch == '\'' || ch == '"')
-		if !firstQuote && (s.script.quote != 0 || !launchSeparator(ch)) {
-			return s.script.step(s.program, b, i, ch)
-		}
-	}
-	if s.phase == launchAnd {
-		s.phase, s.start = launchFileReceiver, i+1
-		return ch == '&'
+		return true
 	}
 	if s.closed && !launchSeparator(ch) {
 		return false
-	}
-	// A final find action terminator belongs to that argument. Do
-	// not reuse it to continue scanning an unrelated command.
-	if ch == ';' && s.phase == launchArguments && s.args.name == "find" && i+1 == len(b) &&
-		(i == s.start || i == s.start+1 && b[s.start] == '\\') {
-		s.start = i
-		return true
 	}
 	switch ch {
 	case '\'', '"':
@@ -263,25 +260,14 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 			return false
 		}
 		s.start, s.closed = i+1, false
-		if ch == '|' {
-			if s.phase == launchArguments && s.args.downloadPipe(b) {
-				s.phase = launchPipe
-			}
-			if s.phase != launchPipe && s.phase != launchCopyPipe {
-				return false
-			}
-			s.phase = launchReceiver
-		} else if ch == ';' || ch == '&' {
-			if s.phase != launchPipe || s.outputEnd == 0 {
-				return false
-			}
-			s.phase = launchFileReceiver
-			if ch == '&' {
-				s.phase = launchAnd
-			}
+		if ch == '|' && s.phase == launchArguments && s.args.downloadPipe(b) {
+			s.phase, s.role = launchPhrase, launchPipeline
+			s.phrase = fieldplan.ReceiverEntry().Start()
+			return true
 		}
+		return ch == ' ' || ch == '\t'
 	case '`':
-		return s.phase == launchTransfer || s.phase == launchNetwork || s.phase == launchTarget || s.phase == launchData
+		return false
 	case '#', '\\':
 		return ch != '#' && (s.phase == launchArguments || s.phase == launchProgram && i >= 2 && b[1] == ':')
 	default:
@@ -290,35 +276,37 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 		switch s.phase {
 		case launchDuration:
 			return jsonDigit(ch) || i == s.start && ch == '-' || i == s.start+1 && ch == 's' && b[i-1] == '-'
-		case launchTransfer:
-			if b[s.start] == '-' {
-				return isASCIIAlphaByte(ch) || ch == '-'
-			}
-
 		}
 	}
 	return true
 }
 
 func (s *launchState) OnEOF(c *ragel.ActionCtx) {
-	if s.phase == launchArguments && c.Track() == ragel.TrackDecoded && (s.args.name == "zip" || s.args.name == "sendmail" || s.args.name == "curl_config") {
+	if c.Track() == ragel.TrackDecoded && (s.preserveCase ||
+		s.phrase.Active() && s.phrase.Facts().Entered&fieldplan.PhraseOriginalCase != 0) {
 		// Case selects the operation, so a search spelling is insufficient.
 		if s.originalLaunch(c) {
 			c.SetReg(s.result, s.role)
 		}
 		return
 	}
-	if s.phase == launchRejected || !s.complete(c.TrackBytes()) {
+	if s.phase == launchRejected || s.n != c.TrackLen() || !s.complete(s.buf[:s.n]) {
 		return
 	}
 	if s.settingEnd != 0 {
 		if c.Track() == ragel.TrackRaw {
-			if !s.validSource(c.RawInput()) {
+			if !s.validSource(s.buf[:s.n]) {
 				return
 			}
 		} else if !s.originalLaunch(c) {
 			return
 		}
+	}
+	if s.plusOnly {
+		if s.navResult != 0 && c.Reg(s.navResult) == 0 {
+			c.SetReg(s.navResult, scalarBehCommand|0x1000)
+		}
+		return
 	}
 	c.SetReg(s.result, s.role)
 }
@@ -330,6 +318,15 @@ func (s *launchState) complete(b []byte) bool {
 	if s.phase == launchInput {
 		return s.inputTail(b[s.start:])
 	}
+	if s.phase == launchPhrase {
+		result := s.phrase.Facts()
+		if result.Status != 0 || result.Output&fieldplan.PhraseComplete == 0 {
+			return false
+		}
+		role, status := committedArgument(result.Output)
+		s.role = role
+		return status == 0
+	}
 	if !s.word(b, b[s.start:]) {
 		return false
 	}
@@ -337,9 +334,9 @@ func (s *launchState) complete(b []byte) bool {
 		return s.args.match(b)
 	}
 	if s.phase == launchShellTail {
-		return shellOperation(b[s.output:])
+		return fieldplan.TokenUnit(b[s.output:]).HasAny(fieldplan.UnitOperation)
 	}
-	return s.phase == launchDone || s.phase == launchStdin
+	return s.phase == launchDone
 }
 
 func (s *launchState) validSource(raw []byte) bool {
@@ -373,49 +370,10 @@ func programBase(b []byte) []byte {
 	return b
 }
 
-func launchExecutable(b []byte) string {
-	b = programBase(b)
-	switch string(b) {
-	case "sh", "ash", "bash", "dash", "ksh", "zsh", "mksh", "csh", "tcsh", "fish", "su":
-		return "shell"
-	case "python", "python2", "python3":
-		return "python"
-	case "perl", "perl5":
-		return "perl"
-	case "php":
-		return "php"
-	case "ruby":
-		return "ruby"
-	case "node", "nodejs":
-		return "node"
-	case "lua", "luajit":
-		return "lua"
-	case "Rscript", "rscript":
-		return "r"
-	case "curl", "wget":
-		return "transfer"
-	case "dig", "nslookup", "host", "ping", "ping6", "getent":
-		return "network"
-	}
-	if versionedProgram(b, "pypy") || versionedProgram(b, "python") {
-		return "python"
-	}
-	if versionedProgram(b, "perl") {
-		return "perl"
-	}
-	if eqFoldASCII(b, "cmd") || eqFoldASCII(b, "cmd.exe") {
-		return "windows"
-	}
-	return ""
-}
-
 func (s *launchState) word(b, w []byte) bool {
-	literal := w[0] == '\''
 	quoted := w[0] == '\'' || w[0] == '"'
 	if quoted {
-		if len(w) < 3 || w[len(w)-1] != w[0] || s.phase != launchOperand && s.phase != launchTransfer &&
-			s.phase != launchNetwork && s.phase != launchTarget && s.phase != launchArguments && s.phase != launchSource && s.phase != launchRoot && s.phase != launchSave && s.phase != launchFile &&
-			s.phase != launchData && s.phase != launchDestination {
+		if len(w) < 3 || w[len(w)-1] != w[0] || s.phase != launchOperand && s.phase != launchArguments && s.phase != launchRoot {
 			return false
 		}
 		w = w[1 : len(w)-1]
@@ -423,12 +381,9 @@ func (s *launchState) word(b, w []byte) bool {
 	switch s.phase {
 	case launchShellTail:
 		return !quoted && len(b)-int(s.output) <= 128
-	case launchSource:
-		s.phase, s.role = launchDone, launchCommand
-		return stagedFile(w)
 	case launchRoot:
 		s.phase = launchProgram
-		return commandFile(w)
+		return fieldplan.TokenUnit(w).HasAny(fieldplan.UnitFile)
 	case launchArguments:
 		off := s.start
 		if quoted {
@@ -439,10 +394,12 @@ func (s *launchState) word(b, w []byte) bool {
 		if !s.wrapped {
 			switch string(w) {
 			case "source", ".":
-				s.phase = launchSource
+				s.phase, s.role = launchPhrase, launchCommand
+				s.phrase = fieldplan.SourceEntry().Start()
 				return true
 			case "eval":
-				s.phase, s.program = launchOperand, "shell"
+				s.phase, s.role = launchPhrase, launchCommand
+				s.phrase = fieldplan.ExpressionEntry().Start()
 				return true
 			case "chroot":
 				s.phase, s.wrapped = launchRoot, true
@@ -471,12 +428,15 @@ func (s *launchState) word(b, w []byte) bool {
 				s.program = ""
 				return true
 			}
-			if shellOperation(w) {
-				s.shellHead(w, false)
+			if u := fieldplan.TokenUnit(w); u.HasAny(fieldplan.UnitOperation) {
+				s.phase, s.role = launchDone, launchCommand
+				if u.HasAny(fieldplan.UnitExtended) {
+					s.phase, s.output = launchShellTail, uint16(s.start)
+				}
 				return true
 			}
 		}
-		if len(w) > 3 && w[1] == ':' && hasSuffixFoldASCII(w, ".exe") && nativePath(w) {
+		if len(w) > 3 && w[1] == ':' && hasSuffixFoldASCII(w, ".exe") && fieldplan.TokenUnit(w).HasAny(fieldplan.UnitNativePath) {
 			for i := len(w) - 1; i >= 0; i-- {
 				if w[i] == '/' || w[i] == '\\' {
 					w = w[i+1:]
@@ -495,18 +455,25 @@ func (s *launchState) word(b, w []byte) bool {
 		if (!s.wrapped || s.program == "env") && s.beginSetting(w) {
 			return true
 		}
-		if !s.wrapped && s.beginTool(w) {
+		head := fieldplan.IdentifyProgram(w)
+		if head.Selected && (head.Tool == "" || !s.wrapped) {
+			s.phrase = head.Tail.Start()
+			s.preserveCase = head.Tool == "zip" || head.Tool == "sendmail"
+			s.phase, s.role = launchPhrase, launchCommand
+			if head.Expression {
+				s.role = launchProcess
+			} else if head.Role == "network" {
+				s.role = launchAddress
+			}
 			return true
 		}
-		s.program = launchExecutable(w)
-		s.phase = launchOption
-		if s.program == "transfer" {
-			s.args.name = endpointTool(w)
-			s.phase = launchTransfer
-		} else if s.program == "network" {
-			s.args.name = endpointTool(w)
-			s.phase = launchNetwork
+		if !s.wrapped && head.Tool != "" {
+			s.args.name, s.args.posix = head.Tool, true
+			s.phase, s.role = launchArguments, launchCommand
+			return true
 		}
+		s.program = head.Role
+		s.phase = launchOption
 		return s.program != "" || s.beginNative(w, false)
 	case launchSignal:
 		if len(w) > 8 {
@@ -526,9 +493,6 @@ func (s *launchState) word(b, w []byte) bool {
 		}
 		s.phase = launchProgram
 		return len(w) <= 5 && jsonDigit(w[0])
-	case launchOptionValue:
-		s.phase = launchOption
-		return shellSetting(w)
 	case launchHost:
 		s.phase = launchPort
 		return connectionHost(w)
@@ -538,132 +502,8 @@ func (s *launchState) word(b, w []byte) bool {
 	case launchDelay:
 		s.phase, s.role = launchDone, launchCommand
 		return delayValue(w)
-	case launchNetwork, launchTarget:
-		if s.phase == launchNetwork {
-			switch s.args.name {
-			case "getent":
-				s.phase = launchTarget
-				return string(w) == "hosts" || string(w) == "ahosts"
-			case "dig":
-				if string(w) == "+short" || dnsRecordType(w) {
-					s.phase = launchTarget
-					return true
-				}
-			}
-		}
-		if s.phase == launchNetwork && s.args.name == "ping" && len(w) >= 2 && w[0] == '-' && (w[1] == 'c' || w[1] == 'n') {
-			if len(w) > 2 {
-				s.phase = launchTarget
-				return len(w) <= 5 && decimalWord(w[2:])
-			}
-			s.phase = launchCount
-			return true
-		}
-		s.phase, s.role = launchDone, launchAddress
-		return !literal && processAddress(w) || probeName(w)
-	case launchCount:
-		s.phase = launchTarget
-		return len(w) <= 3 && decimalWord(w)
-	case launchMethod:
-		s.phase = launchTransfer
-		return eqFoldASCII(w, "post") || eqFoldASCII(w, "put") || eqFoldASCII(w, "patch")
-	case launchData:
-		s.phase = launchDestination
-		return !literal && processOutput(w)
-	case launchDestination:
-		s.phase, s.role = launchDone, launchAddress
-		return (sliceHasPrefixASCII(w, "http://") || sliceHasPrefixASCII(w, "https://")) && browserAuthority(w)
-	case launchTransfer:
-		// Keep option offsets until the first non-option. A configuration
-		// stream has different operand roles from a pipeline or URL.
-		if s.args.name == "curl" && !quoted {
-			if string(w) == "/dev/stdin" || string(w) == "/dev/fd/0" || string(w) == "-" {
-				s.args.name, s.args.posix = "curl_config", true
-				s.phase, s.role = launchArguments, launchCommand
-				return s.args.add(w, s.start)
-			}
-			if w[0] == '-' {
-				s.args.add(w, s.start)
-			}
-		}
-		if w[0] == '-' {
-			if s.args.name == "curl" {
-				switch string(w) {
-				case "-X", "--request":
-					s.phase = launchMethod
-				case "-d", "--data", "--data-raw", "--data-binary":
-					s.phase = launchData
-				}
-			}
-			return !quoted
-		}
-		var host []byte
-		switch {
-		case sliceHasPrefixASCII(w, "http://"):
-			host = w[7:]
-		case sliceHasPrefixASCII(w, "https://"):
-			host = w[8:]
-		}
-		if !literal && (processAddress(w) || len(host) > 0 && processDestination(w)) {
-			s.phase, s.role = launchDone, launchAddress
-			return true
-		}
-		// At EOF the transfer itself can be complete. Otherwise keep
-		// consuming its pipeline and require a matching receiver.
-		if len(host) > 0 && (s.start+len(w) == len(b) || quoted && s.start+len(w)+2 == len(b)) && transferProbe(host) {
-			s.phase, s.role = launchDone, launchAddress
-			return true
-		}
-		s.phase = launchPipe
-		return len(host) > 0 && (isASCIIAlphaByte(host[0]) || jsonDigit(host[0]))
-	case launchPipe:
-		if s.outputEnd != 0 || quoted || string(w) != "-o" && string(w) != "-O" && string(w) != "--output" && string(w) != "--output-document" {
-			return false
-		}
-		s.phase = launchSave
-		return true
-	case launchSave:
-		if len(w) < 2 || !commandFile(w) || w[len(w)-1] == '/' {
-			return false
-		}
-		s.output = uint16(s.start)
-		if quoted {
-			s.output++
-		}
-		s.outputEnd, s.phase = s.output+uint16(len(w)), launchPipe
-		return true
-	case launchFile:
-		s.phase = launchDone
-		return s.outputEnd != 0 && string(b[s.output:s.outputEnd]) == string(w)
-	case launchCopy:
-		s.phase = launchCopyPipe
-		return stagedFile(w)
-	case launchReceiver, launchFileReceiver:
-		if s.phase == launchReceiver && string(w) == "tee" {
-			s.phase = launchCopy
-			return true
-		}
-		if s.phase == launchReceiver && (eqFoldASCII(w, "cmd.exe") || eqFoldASCII(w, "powershell.exe") || eqFoldASCII(w, "pwsh.exe")) {
-			s.role, s.phase = launchPipeline, launchDone
-			return true
-		}
-		switch launchExecutable(w) {
-		case "shell", "python", "perl", "php", "ruby", "node", "lua":
-			if s.phase == launchFileReceiver {
-				s.phase = launchFile
-			} else {
-				s.phase = launchStdin
-			}
-			s.role = launchPipeline
-			return true
-		}
-	case launchStdin:
-		s.phase = launchDone
-		return string(w) == "-" || string(w) == "-s"
 	case launchOption:
 		switch s.program {
-		case "shell":
-			return s.shellOption(w)
 		case "windows":
 			if eqFoldASCII(w, "/d") || eqFoldASCII(w, "/s") || eqFoldASCII(w, "/q") {
 				return true
@@ -671,145 +511,18 @@ func (s *launchState) word(b, w []byte) bool {
 			if !eqFoldASCII(w, "/c") && !eqFoldASCII(w, "/k") && !eqFoldASCII(w, "/r") {
 				return false
 			}
-		case "python":
-			switch string(w) {
-			case "-E", "-O", "-OO", "-B", "-I", "-S", "-s", "-u":
-				return true
-			}
-			if string(w) != "-c" {
-				return false
-			}
-		case "php":
-			if string(w) != "-r" {
-				return false
-			}
-		case "node":
-			if string(w) != "-e" && string(w) != "--eval" {
-				return false
-			}
 		default:
-			if string(w) != "-e" {
-				return false
-			}
+			return false
 		}
 		s.phase = launchOperand
 		return true
 	case launchOperand:
 		s.phase, s.role = launchDone, launchCommand
 		switch s.program {
-		case "shell":
-			if !shellOperation(w) {
-				return false
-			}
-			s.shellHead(w, quoted)
-			return true
 		case "windows":
-			return s.beginNative(w, true) || shellOperation(w)
-		default:
-			s.role = launchProcess
-			return s.script.found && s.script.depth == 0 && s.script.quote == 0
+			return s.beginNative(w, true) || fieldplan.TokenUnit(w).HasAny(fieldplan.UnitOperation)
 		}
 
-	}
-	return false
-}
-
-// Bind a receiver or import to an identifier boundary, so a longer
-// unrelated namespace cannot acquire a process API by suffix.
-func launchReceiverIs(prefix []byte, name string) bool {
-	i := len(prefix) - len(name)
-	return i >= 0 && string(prefix[i:]) == name && (i == 0 || !sqlNameByte(prefix[i-1]) && prefix[i-1] != '.')
-}
-
-// A call must bind to a process API of this interpreter. Skip quoted
-// strings, including literal examples passed to output functions.
-type inlineCall struct {
-	quote                        byte
-	start, depth, call           int
-	kind                         callOperand
-	open                         int
-	found, operand, childProcess bool
-	pipeCall, pipeOperand        bool
-}
-
-func (p *inlineCall) step(program string, b []byte, i int, c byte) bool {
-	if p.quote != 0 {
-		if c == p.quote {
-			if p.pipeCall && p.depth == p.call && i > p.start && (b[p.start] == '|' || b[i-1] == '|') && i-p.start > 1 {
-				p.pipeOperand = true
-			}
-			if program == "node" && (string(b[p.start:i]) == "child_process" || string(b[p.start:i]) == "node:child_process") &&
-				(launchReceiverIs(b[:p.start-1], "require(") || launchReceiverIs(b[:p.start-1], "process.mainModule.require(")) {
-				p.childProcess = true
-			}
-			p.quote, p.start = 0, 0
-		}
-		return true
-	}
-	if p.call != 0 && c != ')' && c != ' ' && c != '\t' {
-		p.operand = true
-	}
-	if sqlNameByte(c) {
-		if p.start == 0 {
-			p.start = i
-		}
-		return true
-	}
-	switch c {
-	case '\'', '"':
-		p.quote, p.start = c, i+1
-		return true
-	case '#', '/', '\\', '`':
-		return false
-	case '(':
-		p.depth++
-		if p.start != 0 && p.call == 0 {
-			name, prefix := b[p.start:i], b[:p.start]
-			p.kind = inlineOperand(program, prefix, name)
-			if p.kind != callOrdinary || p.processAPI(program, prefix, name) {
-				p.open, p.call, p.operand = i+1, p.depth, false
-				p.pipeCall, p.pipeOperand = program == "perl" && string(name) == "open", false
-			}
-		}
-	case ')':
-		if p.depth == 0 {
-			return false
-		}
-		if p.depth == p.call {
-			p.found = p.found || p.operand && (!p.pipeCall || p.pipeOperand) && p.kind.complete(b[p.open:i])
-			p.call = 0
-		}
-		p.depth--
-	}
-	p.start = 0
-	return true
-}
-
-func (p *inlineCall) processAPI(program string, prefix, name []byte) bool {
-	switch program {
-	case "python":
-		switch string(name) {
-		case "system", "popen":
-			return launchReceiverIs(prefix, "os.")
-		case "exec", "eval":
-			return len(prefix) > 0 && (prefix[len(prefix)-1] == '\'' || prefix[len(prefix)-1] == '"' || prefix[len(prefix)-1] == ';' || prefix[len(prefix)-1] == ' ')
-		case "Popen", "call", "check_output", "check_call", "run":
-			return launchReceiverIs(prefix, "subprocess.")
-		}
-	case "node":
-		return p.childProcess && (string(name) == "exec" || string(name) == "execSync" || string(name) == "spawn" || string(name) == "spawnSync")
-	case "r":
-		return string(name) == "system" || string(name) == "system2"
-	case "lua":
-		return string(name) == "execute" && launchReceiverIs(prefix, "os.")
-	case "php", "perl", "ruby":
-		if program == "php" && string(name) == "eval" && len(prefix) > 0 && prefix[len(prefix)-1] != '.' {
-			return true
-		}
-		if program == "perl" && (string(name) == "qx" || string(name) == "open") {
-			return len(prefix) > 0 && prefix[len(prefix)-1] != '.'
-		}
-		return string(name) == "exec" || string(name) == "system" || program == "php" && (string(name) == "shell_exec" || string(name) == "passthru")
 	}
 	return false
 }

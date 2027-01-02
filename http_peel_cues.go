@@ -3,14 +3,18 @@
 package secvec
 
 import (
-	"encoding/binary"
+	"math/bits"
 
+	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
 )
 
 // A cue is a necessary substring of a verifier on the current decoded
-// view. It never establishes evidence. Short delimiters take their own
-// byte checks, independent of this index.
+// view. It never establishes evidence. The same automaton
+// records full literals and the exact byte set for this view.
 type peelCue uint32
 
 const (
@@ -29,15 +33,8 @@ const (
 	cueEntity
 	cueTag
 	cueReceiver
+	cueBitCount = iota
 )
-
-type peelSlot struct {
-	key   uint32
-	mask  uint32
-	kinds peelCue
-}
-
-func peelBucket(key uint32) uint32 { return key * 0x9e3779d1 >> 21 }
 
 // Keep the static scanner and the index for transformed bytes on the
 // same literal vocabulary. A verifier can use any one of its anchors.
@@ -75,54 +72,407 @@ func immediatePeelLiterals() []string {
 
 func registerHTTPPeelCues(b *ragel.Builder, f *payloadFlagIDs) {
 	f.httpExecutable = b.Flag("http_executable")
-	b.RuleFlag(f.httpExecutable, ciLitGroupNoGate(b, immediatePeelLiterals()...))
+	b.RuleFlag(f.httpExecutable, ciLitGroup(b, immediatePeelLiterals()...))
 }
 
-// Fold even nonletters here. Both sides use the same operation and
-// collisions enable the union of the affected verifiers. Only the exact
-// recognizers distinguish punctuation, case and token boundaries.
-var peelIndex = func() [2048]peelSlot {
-	var table [2048]peelSlot
-	add := func(k peelCue, literals ...string) {
-		for _, s := range literals {
-			key := binary.LittleEndian.Uint32([]byte(s)) | 0x20202020
-			slot := &table[peelBucket(key)]
-			if slot.kinds == 0 {
-				slot.key = key
-				slot.mask = 0xffffffff
-			} else if slot.key != key {
-				slot.key = 0
-				slot.mask = 0
-			}
-			slot.kinds |= k
+// Low bits gate conditional checks. The remaining bits record the full
+// (punctuation-sensitive, ASCII case-insensitive) dictionary predicates.
+// These are facts about one spelling, never a classification.
+const (
+	peelContext = iota + cueBitCount
+	peelOgnl
+	peelJavaLang
+	peelProcessBuilder
+	peelMemberAccess
+	peelGetRuntime
+	peelJavaSystem
+	peelJavaRuntime
+	peelAllowInclude
+	peelFlagSpace
+	peelFlagPlus
+	peelScriptTimeout
+	peelSplitEval
+	peelEval
+	peelEvalSpace
+	peelScriptTarget
+	peelUnion
+	peelSelect
+	peelJsonExtract
+	peelJsonDepth
+	peelLogical
+	peelDeclare
+	peelDeclarationSource
+	peelSubSelect
+	peelSource
+	peelOnErrorDouble
+	peelOnErrorSingle
+	peelOnLoadDouble
+	peelParenEntity
+	peelNumericEntity
+	peelWhoami
+	peelEcho
+	peelListAnd
+	peelListSemi
+	peelListPipe
+	peelWgetSemi
+	peelCurlSemi
+	peelWgetPipe
+	peelCurlPipe
+	peelRemoveTemp
+	peelChmod
+	peelHttp
+	peelHttps
+	peelIfs
+	peelIfsOperand
+	peelLookupHosts
+	peelArithmetic
+	peelCat
+	peelDate
+	peelWhile
+	peelDateDelta
+	peelAssign
+	peelConstructor
+	peelRuntimeObject
+	peelExecDirective
+	peelExecAttribute
+	peelIncludeDirective
+	peelIncludeAttribute
+	peelEntity
+	peelExternalSystem
+	peelLocalFile
+	peelJsScheme
+	peelVbScheme
+	peelOnErrorDoubleStart
+	peelOnErrorSingleStart
+	peelEventOperand
+	peelSystemPath
+	peelTerminatedPath
+	peelWebDescriptor
+	peelWindowsPath
+	peelShellOperand
+	peelUnionProjection
+	peelSelectSleep
+	peelPredicate
+	peelOr
+	peelExpression
+	peelConcat
+	peelCommentBang
+	peelPipes
+	peelDashes
+	peelComment
+	peelBracketSum
+	peelBracketNot
+	peelBracketTruthy
+	peelBracketCast
+	peelBracketBool
+	peelOid
+	peelAssignment
+	peelQuotedEndDouble
+	peelQuotedEndSingle
+	peelParents
+	peelParentsWin
+	peelParent
+	peelParentWin
+	peelShare
+	peelCloseHash
+	peelFilter
+	peelSubstitute
+	peelWhere
+	peelDb
+	peelJsEscape
+	peelScalarEscape
+	peelBraces
+	peelInterpolation
+	peelSelectFrom
+	peelNamedEntity
+)
+
+func visitPeelDictionary(add func(int, ...string)) {
+	visitPeelLiterals(func(kind peelCue, words ...string) {
+		if kind == cueEntity {
+			add(peelNamedEntity, words...)
 		}
-	}
-	visitPeelLiterals(add)
-	return table
+		for _, word := range words {
+			add(bits.TrailingZeros32(uint32(kind)), word[:4])
+		}
+	})
+	add(peelContext, "#context")
+	add(peelOgnl, "@ognl.")
+	add(peelJavaLang, "@java.lang.")
+	add(peelProcessBuilder, "processbuilder")
+	add(peelMemberAccess, "_memberaccess")
+	add(peelGetRuntime, "getruntime")
+	add(peelJavaSystem, "@java.lang.system@")
+	add(peelJavaRuntime, "@java.lang.runtime@")
+	add(peelAllowInclude, "allow_url_include")
+	add(peelFlagSpace, "-d ")
+	add(peelFlagPlus, "-d+")
+	add(peelScriptTimeout, "scripttimeout")
+	add(peelSplitEval, "ev al")
+	add(peelEval, "eval(")
+	add(peelEvalSpace, "eval (")
+	add(peelScriptTarget, "createobject", "wscript", "execute", "server.")
+	add(peelUnion, "union")
+	add(peelSelect, "select")
+	add(peelJsonExtract, "json_extract(")
+	add(peelJsonDepth, "json_depth(")
+	add(peelLogical, " and ", " or ")
+	add(peelDeclare, "declare @")
+	add(peelDeclarationSource, "select @", "master.sys.", "system_user")
+	add(peelSubSelect, "=(select ")
+	add(peelSource, ".source")
+	add(peelOnErrorDouble, `"/onerror="`)
+	add(peelOnErrorSingle, `'/onerror='`)
+	add(peelOnLoadDouble, `"/onload="`)
+	add(peelParenEntity, "&lpar;")
+	add(peelNumericEntity, "&#")
+	add(peelWhoami, "whoami")
+	add(peelEcho, "echo ")
+	add(peelListAnd, "&& ls /etc")
+	add(peelListSemi, "; ls /etc")
+	add(peelListPipe, "| ls /etc")
+	add(peelWgetSemi, ";wget http")
+	add(peelCurlSemi, ";curl http")
+	add(peelWgetPipe, "|wget http")
+	add(peelCurlPipe, "|curl http")
+	add(peelRemoveTemp, "rm -rf /tmp/")
+	add(peelChmod, "chmod ")
+	add(peelHttp, "http://")
+	add(peelHttps, "https://")
+	add(peelIfs, "$ifs")
+	add(peelIfsOperand, "getent", "echo", "cat", "curl", "wget", "whoami", "$((")
+	add(peelLookupHosts, "getent hosts", "getent+hosts")
+	add(peelArithmetic, "set /a ")
+	add(peelCat, "cat ")
+	add(peelDate, "new date()")
+	add(peelWhile, "while(")
+	add(peelDateDelta, "-date", "curdate")
+	add(peelAssign, "<#assign")
+	add(peelConstructor, "?new()", "freemarker.template.utility.execute", "objectconstructor")
+	add(peelRuntimeObject, "#context", "@ognl.", "processbuilder")
+	add(peelExecDirective, "<!--#exec ")
+	add(peelExecAttribute, "cmd=", "cgi=")
+	add(peelIncludeDirective, "<!--#include ")
+	add(peelIncludeAttribute, "file=", "virtual=")
+	add(peelEntity, "<!entity")
+	add(peelExternalSystem, "system ")
+	add(peelLocalFile, "file://")
+	add(peelJsScheme, "javascript:")
+	add(peelVbScheme, "vbscript:")
+	add(peelOnErrorDoubleStart, `"/onerror=`)
+	add(peelOnErrorSingleStart, `'/onerror=`)
+	add(peelEventOperand, "&lpar;", "&#", "alert", "prompt", "confirm")
+	add(peelSystemPath, "etc/passwd", "etc/shadow", "web-inf/web.xml", "win.ini", "boot.ini", "ntuser.dat")
+	add(peelTerminatedPath, "/etc/passwd\x00")
+	add(peelWebDescriptor, "/web-inf/web.xml")
+	add(peelWindowsPath, "ntuser.dat", `users\`, `\windows\`, "boot.ini", "win.ini")
+	add(peelShellOperand, "cmd.exe /c", "cat /etc/passwd", "xp_cmdshell", "getent hosts", "getent+hosts", ";wget http", "|wget http", ";curl http", "|curl http", "&& ls /etc", "; ls /etc", "| ls /etc")
+	add(peelUnionProjection, " from ", "null", "1,2")
+	add(peelSelectSleep, "from(select(sleep(")
+	add(peelPredicate, "waitfor delay", "pg_sleep(", "benchmark(", "extractvalue(")
+	add(peelOr, "\nor ", " or ")
+	add(peelExpression, "%{")
+	add(peelConcat, `"&"`)
+	add(peelCommentBang, "/*!")
+	add(peelPipes, "||")
+	add(peelDashes, "--")
+	add(peelComment, "/*")
+	add(peelBracketSum, "(+{}+[])")
+	add(peelBracketNot, "(![]+[])")
+	add(peelBracketTruthy, "[+!![]]")
+	add(peelBracketCast, "[+!+[]]")
+	add(peelBracketBool, "[!![]]")
+	add(peelOid, ":2.5.13.")
+	add(peelAssignment, ":=")
+	add(peelQuotedEndDouble, "\")")
+	add(peelQuotedEndSingle, "')")
+	add(peelParents, "../../../")
+	add(peelParentsWin, `..\..\`)
+	add(peelParent, "../")
+	add(peelParentWin, `..\`)
+	add(peelShare, `$\`)
+	add(peelCloseHash, ") #")
+	add(peelFilter, "(&(", "(|(")
+	add(peelSubstitute, "$(")
+	add(peelWhere, "$where")
+	add(peelDb, "db.")
+	add(peelJsEscape, "\\u", "\\x")
+	add(peelScalarEscape, "\\u00", "\\x")
+	add(peelBraces, "{{")
+	add(peelInterpolation, "#{")
+	add(peelSelectFrom, "select * from ")
+
+}
+
+var peelDictionary = func() *ragel.LiteralMask {
+	var spec []ragel.LiteralBit
+	visitPeelDictionary(func(bit int, words ...string) {
+		for _, word := range words {
+			spec = append(spec, ragel.LiteralBit{Text: word, Bit: bit})
+		}
+	})
+	return fieldplan.CompileFieldLiterals(spec)
 }()
 
-func peelHit(key uint32) peelCue {
-	// An empty or colliding bucket admits its full set. Only singleton
-	// buckets require exact equality of the four folded bytes.
-	s := peelIndex[peelBucket(key)]
-	var r peelCue
-	if s.key == s.mask&key {
-		r = s.kinds
-	}
-	return r
-}
+var headContinue = ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 
-func peekPeelCues(b []byte) peelCue {
-	var all peelCue
-	// Each load covers five consecutive four-byte windows.
-	for len(b) >= 8 {
-		a := binary.LittleEndian.Uint64(b) | 0x2020202020202020
-		all |= peelHit(uint32(a)) | peelHit(uint32(a>>8)) | peelHit(uint32(a>>16)) | peelHit(uint32(a>>24)) | peelHit(uint32(a>>32))
-		b = b[5:]
+var islandPrefix = func() *ragel.ASCIIClassifier {
+	const trivia = "(?:[\\x00-\\x20\\x7f]|~~~|\x60\x60\x60|/\\*(?:[^*]|\\*+[^*/])*\\*+/|--[^\\r\\n]*[\\r\\n])*"
+	var expr [len(islandHeadClasses)]string
+	for i, words := range islandHeadClasses {
+		var buf []byte
+		buf = append(buf, trivia+"(?i:"...)
+		for j, word := range words {
+			if j > 0 {
+				buf = append(buf, '|')
+			}
+			buf = append(buf, word...)
+		}
+		buf = append(buf, ')')
+		expr[i] = string(buf)
 	}
-	for len(b) >= 4 {
-		all |= peelHit(binary.LittleEndian.Uint32(b) | 0x20202020)
-		b = b[1:]
+	return fieldplan.CompileWireForms(expr[:]...)
+}()
+
+var islandTrackClassifier = func() *ragel.TrackClassifier {
+	tc, err := ragel.CompileWordPrefixClassifier(islandPrefix, ragel.TrackMaskRaw|ragel.TrackMaskDecoded, headContinue)
+	if err != nil {
+		panic(err)
 	}
-	return all
+	return tc
+}()
+
+var fieldClasses = vecplan.CompileFieldClasses(productForms, hintForms)
+
+var destinationLayout = vecplan.CompileDestinationLayout(viewPctLitUTF8, requestHexPlan, 3*maxProofBytes)
+
+var documentTerms = vecplan.Documents()
+var variantSignals = scalarSignals.CompileVariants(viewPctFormKeepNul, viewPctLitKeepNul, requestHexPlan,
+	1<<roleFormVal|1<<roleQueryVal,
+	1<<rolePath|1<<roleCookieVal|1<<roleCookiePair|1<<roleJSONVal|1<<roleOpaqueBody|1<<roleMultipartFilename|
+		((1<<(roleHeaderCustom+1))-(1<<roleHeaderUA)),
+	// Value and body-name consumers stop at maxProofBytes. Wider
+	// records have a distinct split-tail grammar. A combined pair has
+	// no such bound and retains the full subscription.
+	[ragel.MaxFieldRoles]int{
+		roleQueryVal: maxProofBytes, roleFormVal: maxProofBytes, roleJSONVal: maxProofBytes, roleOpaqueBody: maxProofBytes, roleMultipartFilename: maxProofBytes, roleIdentifierBody: maxProofBytes,
+	},
+)
+
+var (
+	displayClasses = vecplan.TextClasses(displayText)
+	brandClasses   = vecplan.TextClasses(clientBrandList)
+)
+
+// Identifiers and pair records can inherit different source containers.
+// They share the literal prefix until the selected transport diverges.
+const inheritedLimitRoles = 1<<roleDefault | 1<<roleIdentifierBody | 1<<roleFormPair
+
+var islandLimits = vecplan.ExpressionLimits(morpheme.LimitProofSpec(),
+	inheritedLimitRoles|1<<roleOpaqueBody|1<<roleMultipartFilename,
+	inheritedLimitRoles|1<<roleIdentifier|1<<roleFormVal|1<<roleQueryVal,
+	inheritedLimitRoles|1<<roleJSONVal, viewPctFormUTF8)
+
+var documentShapePlan = plans.DocumentShapes()
+
+func registerRegionLiterals(b *ragel.Builder) {
+	for _, p := range []*ragel.TextSubscription{displayClasses, brandClasses} {
+		if err := b.ObserveText(p); err != nil {
+			panic(err)
+		}
+	}
+	if err := documentTerms.Declare(b, fieldLexMask, viewPctFormUTF8, vecplan.FieldTransportLimit); err != nil {
+		panic(err)
+	}
+	const keyRoles = inheritedLimitRoles | 1<<roleIdentifier | 1<<roleQueryVal | 1<<roleFormVal | 1<<roleJSONVal | 1<<roleMultipartFilename | 1<<roleOpaqueBody
+	// Only argument carriers can opt into row recognition. Other
+	// fields can still supply a local delimited snippet.
+	if err := b.ObserveLineShapes(documentShapePlan, keyRoles, ^uint64(0)); err != nil {
+		panic(err)
+	}
+	// A scalar can be carried by any registered role. The consumer chooses
+	// whether to use the relation after checking the role and field status.
+	const structuredRoles = (uint64(1) << (roleOpaqueBody + 1)) - 1
+	if err := b.ObserveKVList(httpAssignmentList, structuredRoles); err != nil {
+		panic(err)
+	}
+	if err := vecplan.DeclareIslandViews(b, islandActivation,
+		inheritedLimitRoles|1<<roleOpaqueBody|1<<roleMultipartFilename,
+		inheritedLimitRoles|1<<roleIdentifier|1<<roleQueryVal|1<<roleFormVal,
+		inheritedLimitRoles|1<<roleJSONVal); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveKeyFacts(islandJSONKeys, keyRoles); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveSymbolFold(islandLimits); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveMappedClassifier(vecplan.Caption(), viewPctFormUTF8); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveReferenceLayout(destinationLayout); err != nil {
+		panic(err)
+	}
+	if err := scalarSignals.DeclareRecord(b, viewPctFormKeepNul, 3*maxProofBytes); err != nil {
+		panic(err)
+	}
+	for _, p := range []*ragel.DeclarationPlan{lineDecls, configDecls, styleDecls} {
+		if err := b.ObserveDeclarations(p); err != nil {
+			panic(err)
+		}
+	}
+	if err := b.ObservePairShape(cookiePairs, 1<<roleDefault|1<<roleIdentifier|1<<roleCookieVal|1<<roleCookiePair); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveRecords(recordForms); err != nil {
+		panic(err)
+	}
+	if err := archiveLayout.Declare(b); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveElements(vecplan.Markup()); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveContainers(httpWireFormatPlan, true); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveVariants(variantSignals); err != nil {
+		panic(err)
+	}
+	if err := fieldClasses.Declare(b); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveEndings(vecplan.FieldEndings()); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveEndings(vecplan.TargetEndings()); err != nil {
+		panic(err)
+	}
+	b.ObserveMask(peelDictionary)
+	b.ObserveMasks(fieldColdGateMask, fieldWireGateMask, httpScalarProofMask, businessVetoTerms.LiteralMask, scannerUserAgents.LiteralMask)
+	if err := b.ObserveAnchors(fieldplan.Leads()); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveContext(fieldplan.WireEscape(), ragel.TrackMaskRaw); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveClassifier(destinationPrefix); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveClassifier(fieldDecodedClasses); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveClassifier(islandTrackClassifier); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveClassifier(fieldAnchorClassifier); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveWindows(cookieDecodedPosition); err != nil {
+		panic(err)
+	}
+	if err := b.ObserveFollowing(vecplan.TransportEscapes()); err != nil {
+		panic(err)
+	}
 }
