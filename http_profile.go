@@ -18,7 +18,7 @@ type HTTPProfile struct {
 	published          map[HTTPPublishedRead]struct{}
 	businessAliases    map[businessAliasKey]httpKeyFacts
 	businessVocabulary [32]byte
-	bizKeyAliases      map[string]int
+	bizKeyAliases      map[string]string
 	fields, minSamples int
 	closed             bool
 	separatePolicy     bool

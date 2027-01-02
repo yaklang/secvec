@@ -391,9 +391,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	cov := w.session.Coverage()
 	proto := &w.emitSt.proto
 	method := w.emitSt.method
-	w.lastBizAccum = proto.biz
 	w.lastBizMethod = proto.method
 	w.lastBiz = proto.finalizeBusinessContext()
+	w.lastBizAccum = proto.biz
 	rawTarget := w.emitSt.rawTarget
 	hasIdentifiers := w.emitSt.hasIdentifiers
 	b.stats.InputFields = len(b.slots)
@@ -662,7 +662,11 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		st.pendingKeyBad = hasBadPairKeyMask(&lf.Raw.Mask)
 		loc, locIdx, name = LocQuery, 1, text
 		isIdent = !id.Bare
-		st.proto.biz.observeKey(LocQuery, int32(id.Parent), text, w.context.profile.lookupBizAliasBit(text))
+		keyUse := text
+		if as := w.context.profile.lookupBizAliasTarget(text); as != "" {
+			keyUse = as
+		}
+		st.proto.biz.observeKey(LocQuery, int32(id.Parent), keyUse, -1)
 	case plans.FlowQueryValue:
 		loc, locIdx = LocQuery, 1
 		if id.Parent == st.pendingKeyPar {
@@ -683,7 +687,11 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		st.pendingKeyBad = hasBadPairKeyMask(&lf.Raw.Mask)
 		loc, locIdx, name, container = LocBody, 2, text, httpForm
 		isIdent = !id.Bare
-		st.proto.biz.observeKey(LocBody, int32(id.Parent), text, w.context.profile.lookupBizAliasBit(text))
+		keyUse := text
+		if as := w.context.profile.lookupBizAliasTarget(text); as != "" {
+			keyUse = as
+		}
+		st.proto.biz.observeKey(LocBody, int32(id.Parent), keyUse, -1)
 	case plans.FlowFormValue:
 		loc, locIdx, container = LocBody, 2, httpForm
 		if id.Parent == st.pendingKeyPar {
@@ -691,8 +699,8 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		}
 		st.proto.biz.observeValue(LocBody, int32(id.Parent), name, raw)
 	case plans.FlowJSONName:
-		if bit := w.context.profile.lookupBizAliasBit(text); bit >= 0 {
-			st.proto.biz.bodyKeyBits |= uint64(1) << uint(bit)
+		if as := w.context.profile.lookupBizAliasTarget(text); as != "" {
+			st.proto.biz.applyAliasTarget(as)
 		}
 		loc, locIdx, name, container = LocBody, 2, text, httpJSON
 		isIdent = !id.Bare

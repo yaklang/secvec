@@ -726,3 +726,105 @@ func TestSinglePassAppLayerEncryptionAndExpandedBusiness(t *testing.T) {
 		t.Fatalf("cloudflare json access log business got (%q, %q), want (payment, pay_create)", alRes.Business.Domain, alRes.Business.Action)
 	}
 }
+
+func TestSVBIZ001ModelRoundTripStaticAssetsAndNonBizAbstain(t *testing.T) {
+	// 1. Verify HTTPBizVector 6144-dim bit manipulation & SVBIZ001 Depth-4 binary serialization + CRC32 tamper detection
+	var v secvec.HTTPBizVector
+	for _, dim := range []int{0, 63, 64, 192, 448, 3584, 4608, 6143} {
+		v.Set(dim)
+		if !v.Bit(dim) {
+			t.Fatalf("expected dim %d active", dim)
+		}
+	}
+	if got := v.ActiveCount(); got != 8 {
+		t.Fatalf("ActiveCount = %d, want 8", got)
+	}
+
+	m := &secvec.HTTPBizModelData{
+		DomTemp: 1.0,
+		ActTemp: 1.0,
+	}
+	m.DomMinProb[1] = 0.34
+	m.DomMinMargin[1] = 256
+	m.DomWeights[64][1] = 2048
+	m.DomTrees = []secvec.BizDomTree{{}}
+	m.DomTrees[0].Feat[0] = 64
+	m.DomTrees[0].Leaf[15][1] = 512
+	m.ActWeights[64][2] = 1536 // BizActRefund
+	m.ActTrees[1] = []secvec.BizActTree{{}}
+	m.ActTrees[1][0].Feat[0] = 64
+	m.ActTrees[1][0].Leaf[15][2] = 512
+
+	rawBin, err := secvec.EncodeHTTPBizModel(m)
+	if err != nil {
+		t.Fatalf("EncodeHTTPBizModel: %v", err)
+	}
+	decM, err := secvec.DecodeHTTPBizModel(rawBin)
+	if err != nil {
+		t.Fatalf("DecodeHTTPBizModel: %v", err)
+	}
+	dom, act, _, crit, conf := decM.Predict(&v)
+	if dom != secvec.BizDomainPayment || act != secvec.BizActRefund || crit != 4 || conf < 0.40 {
+		t.Fatalf("Predict after round-trip got (%q, %q, crit=%d, conf=%.2f), want payment/refund", dom, act, crit, conf)
+	}
+	tampered := append([]byte(nil), rawBin...)
+	tampered[len(tampered)-5] ^= 0xff
+	if _, err := secvec.DecodeHTTPBizModel(tampered); err == nil {
+		t.Fatalf("expected CRC32 mismatch error on tampered SVBIZ001 payload")
+	}
+
+	// 2. Verify static frontend assets classify as content/static_asset with FastSink == FieldSession parity
+	det, err := secvec.DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w secvec.HTTPRegionWorkspace
+	defer w.Close()
+
+	staticReqs := []string{
+		"GET /_next/static/chunks/pages/payment-refund-login-a1b2.js HTTP/1.1\r\nHost: cdn.example.com\r\nAccept: */*\r\n\r\n",
+		"GET /favicon.ico HTTP/1.1\r\nHost: www.example.com\r\n\r\n",
+		"HEAD /fonts/inter-var.woff2 HTTP/1.1\r\nHost: assets.example.com\r\n\r\n",
+	}
+	for _, sr := range staticReqs {
+		rb := []byte(sr)
+		fastDet, _, err := det.ShadowInto(rb, cfg, nil, &w, secvec.HTTPShadowOptions{Input: secvec.HTTPInputComplete})
+		if err != nil {
+			t.Fatalf("static ShadowInto: %v", err)
+		}
+		fullDet, _, res, err := det.ShadowResultInto(rb, cfg, nil, &w, secvec.HTTPInputComplete)
+		if err != nil {
+			t.Fatalf("static ShadowResultInto: %v", err)
+		}
+		if !reflect.DeepEqual(fastDet.Business, fullDet.Business) {
+			t.Fatalf("static parity mismatch: fast=%+v full=%+v", fastDet.Business, fullDet.Business)
+		}
+		if res.Business == nil || res.Business.Domain != secvec.BizDomainContent || res.Business.Action != secvec.BizActStaticAsset {
+			t.Fatalf("static asset %q got %+v, want content/static_asset", sr[:28], res.Business)
+		}
+	}
+
+	// 3. Verify non-business probes & introspection abstain cleanly (!Known(), zero false positives)
+	nonBizReqs := []string{
+		"GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n",
+		"GET /robots.txt HTTP/1.1\r\nHost: www.example.com\r\n\r\n",
+		"OPTIONS * HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
+		"POST /echo HTTP/1.1\r\nHost: echo.example.com\r\nContent-Type: application/json\r\nContent-Length: 14\r\n\r\n{\"echo\":\"hi\"}",
+		"POST /graphql HTTP/1.1\r\nHost: gql.example.com\r\nContent-Type: application/json\r\nContent-Length: 31\r\n\r\n{\"query\":\"query { __typename }\"}",
+		"POST /graphql HTTP/1.1\r\nHost: banking-gql.fin.example.com\r\nContent-Type: application/json\r\nContent-Length: 65\r\n\r\n{\"query\":\"query FullSchemaExploit { __schema { types { name } } }\"}",
+		"POST /rpc HTTP/1.1\r\nHost: app.example.com\r\nContent-Type: application/json\r\nContent-Length: 39\r\n\r\n{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"id\":1}",
+	}
+	for _, nbr := range nonBizReqs {
+		res, err := det.DetectResultInto([]byte(nbr), cfg, nil, &w, secvec.HTTPInputComplete)
+		if err != nil {
+			t.Fatalf("nonBiz DetectResultInto: %v", err)
+		}
+		if res.Business != nil && res.Business.Known() {
+			t.Fatalf("non-business request %q triggered false positive business classification: %+v", nbr[:28], res.Business)
+		}
+	}
+}

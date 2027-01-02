@@ -1058,6 +1058,23 @@ func (p *httpProtocolFacts) observeProtocolWire(proto string) {
 	if len(proto) == 0 {
 		return
 	}
+	if len(p.reqPath) == 0 {
+		// Malformed multi-space request line (e.g. "POST  /api/user HTTP/1.1"):
+		// extract the target path token for business classification without altering protocol anomaly detection.
+		i := 0
+		for i < len(proto) && (proto[i] == ' ' || proto[i] == '\t') {
+			i++
+		}
+		if i < len(proto) && proto[i] == '/' {
+			end := i
+			for end < len(proto) && proto[end] != ' ' && proto[end] != '\t' && proto[end] != '?' {
+				end++
+			}
+			if end > i {
+				p.biz.observePath(unsafe.Slice(unsafe.StringData(proto[i:end]), end-i))
+			}
+		}
+	}
 	switch proto {
 	case "HTTP/1.1", "HTTP/2", "HTTP/2.0", "HTTP/3", "HTTP/0.9":
 	case "HTTP/1.0":

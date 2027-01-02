@@ -1378,7 +1378,11 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
 		loc, locIdx, name = LocQuery, 1, text
 		isIdent = !id.Bare
-		st.proto.biz.observeKey(LocQuery, id.Parent, text, w.context.profile.lookupBizAliasBit(text))
+		keyUse := text
+		if as := w.context.profile.lookupBizAliasTarget(text); as != "" {
+			keyUse = as
+		}
+		st.proto.biz.observeKey(LocQuery, id.Parent, keyUse, -1)
 	case plans.FlowQueryValue:
 		st.proto.queryValueCount++
 		loc, locIdx = LocQuery, 1
@@ -1407,7 +1411,11 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
 		loc, locIdx, name, container = LocBody, 2, text, httpForm
 		isIdent = !id.Bare
-		st.proto.biz.observeKey(LocBody, id.Parent, text, w.context.profile.lookupBizAliasBit(text))
+		keyUse := text
+		if as := w.context.profile.lookupBizAliasTarget(text); as != "" {
+			keyUse = as
+		}
+		st.proto.biz.observeKey(LocBody, id.Parent, keyUse, -1)
 	case plans.FlowFormValue:
 		st.proto.bodyValueCount++
 		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
@@ -1418,8 +1426,8 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		st.proto.biz.observeValue(LocBody, id.Parent, name, raw)
 	case plans.FlowJSONName:
 		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
-		if bit := w.context.profile.lookupBizAliasBit(text); bit >= 0 {
-			st.proto.biz.bodyKeyBits |= uint64(1) << uint(bit)
+		if as := w.context.profile.lookupBizAliasTarget(text); as != "" {
+			st.proto.biz.applyAliasTarget(as)
 		}
 		loc, locIdx, name, container = LocBody, 2, text, httpJSON
 		isIdent = !id.Bare
@@ -1756,7 +1764,11 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
 		loc, locIdx, name = LocQuery, 1, text
 		isIdent = !id.Bare
-		st.proto.biz.observeKey(LocQuery, id.Parent, text, w.context.profile.lookupBizAliasBit(text))
+		keyUse := text
+		if as := w.context.profile.lookupBizAliasTarget(text); as != "" {
+			keyUse = as
+		}
+		st.proto.biz.observeKey(LocQuery, id.Parent, keyUse, -1)
 	case plans.FlowQueryValue:
 		st.proto.queryValueCount++
 		loc, locIdx = LocQuery, 1
@@ -1785,7 +1797,11 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
 		loc, locIdx, name, container = LocBody, 2, text, httpForm
 		isIdent = !id.Bare
-		st.proto.biz.observeKey(LocBody, id.Parent, text, w.context.profile.lookupBizAliasBit(text))
+		keyUse := text
+		if as := w.context.profile.lookupBizAliasTarget(text); as != "" {
+			keyUse = as
+		}
+		st.proto.biz.observeKey(LocBody, id.Parent, keyUse, -1)
 	case plans.FlowFormValue:
 		st.proto.bodyValueCount++
 		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
@@ -1796,8 +1812,8 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		st.proto.biz.observeValue(LocBody, id.Parent, name, raw)
 	case plans.FlowJSONName:
 		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
-		if bit := w.context.profile.lookupBizAliasBit(text); bit >= 0 {
-			st.proto.biz.bodyKeyBits |= uint64(1) << uint(bit)
+		if as := w.context.profile.lookupBizAliasTarget(text); as != "" {
+			st.proto.biz.applyAliasTarget(as)
 		}
 		if v[DimStructuredLike] >= 0.65 {
 			st.proto.request.bodyRPC = st.proto.request.bodyRPC || st.proto.request.rpcMedia

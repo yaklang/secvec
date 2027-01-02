@@ -4,7 +4,6 @@ package secvec
 
 import (
 	"errors"
-	"math/bits"
 	"strconv"
 	"sync"
 	"unsafe"
@@ -34,29 +33,35 @@ func (p *HTTPProfile) WithBizKeyAliases(aliases ...HTTPBizKeyAlias) (*HTTPProfil
 		cp.bizKeyAliases = nil
 		return &cp, nil
 	}
-	m := make(map[string]int, len(aliases))
+	m := make(map[string]string, len(aliases))
 	for _, a := range aliases {
 		k := normAliasIdent(a.Name)
 		as := normAliasIdent(a.As)
 		if k == "" || as == "" {
 			return nil, errors.New("secvec: empty business key alias")
 		}
-		lo, _ := bizKeyLiteralMask.Matches([]byte(as))
-		if lo == 0 {
+		lo, hi := bizKeyLiteralMask.Matches([]byte(as))
+		if lo == 0 && hi == 0 {
 			return nil, errors.New("secvec: unknown canonical business key target: " + a.As)
 		}
-		m[k] = bits.TrailingZeros64(lo)
+		m[k] = as
 	}
 	cp.bizKeyAliases = m
 	return &cp, nil
 }
 
-func (p *HTTPProfile) lookupBizAliasBit(name string) int {
-	if p == nil || len(p.bizKeyAliases) == 0 || len(name) == 0 || len(name) > 64 {
-		return -1
+func (p *HTTPProfile) lookupBizAliasTarget(name string) string {
+	if p == nil || len(p.bizKeyAliases) == 0 {
+		return ""
 	}
-	if bit, ok := p.bizKeyAliases[name]; ok {
-		return bit
+	if len(name) >= 2 && name[0] == '"' && name[len(name)-1] == '"' {
+		name = name[1 : len(name)-1]
+	}
+	if len(name) == 0 || len(name) > 64 {
+		return ""
+	}
+	if as, ok := p.bizKeyAliases[name]; ok {
+		return as
 	}
 	var buf [64]byte
 	hasUpper := false
@@ -69,12 +74,12 @@ func (p *HTTPProfile) lookupBizAliasBit(name string) int {
 		buf[i] = c
 	}
 	if !hasUpper {
-		return -1
+		return ""
 	}
-	if bit, ok := p.bizKeyAliases[unsafe.String(&buf[0], len(name))]; ok {
-		return bit
+	if as, ok := p.bizKeyAliases[unsafe.String(&buf[0], len(name))]; ok {
+		return as
 	}
-	return -1
+	return ""
 }
 
 // AccessLogDetection combines single-pass attack detection and modality-aware
@@ -95,6 +100,15 @@ var accessLogFieldPlan = sync.OnceValues(func() (*ragel.FlowPlan, error) {
 		1<<plans.FlowJSONName | 1<<plans.FlowJSONString | 1<<plans.FlowJSONLiteral
 	return compileFieldSources(false, selected, []ragel.FlowSource{plans.AccessLogSource(false)}, false)
 })
+
+// LastBizVector returns the finalized 1024-dimensional single-pass business
+// feature vector accumulated during the most recent HTTP or access-log call on w.
+func (w *HTTPRegionWorkspace) LastBizVector() HTTPBizVector {
+	if w == nil {
+		return HTTPBizVector{}
+	}
+	return w.lastBizAccum.vec
+}
 
 // DetectHTTPExchangeResultInto runs single-pass HTTP request detection and,
 // when rawResp is non-empty, fuses single-pass HTTP response status, headers,
@@ -150,6 +164,7 @@ func (d *HTTPDetector) DetectHTTPExchangeResultInto(
 			_, _ = w.session.Feed(rawResp, true)
 		}
 		biz := proto.finalizeBusinessContext()
+		w.lastBizAccum = proto.biz
 		if biz.Known() || biz.AppEncrypted || biz.Modalities != 0 {
 			res.Business = &biz
 		}
@@ -220,7 +235,11 @@ func (d *HTTPDetector) DetectAccessLogInto(
 				}
 				queryEnd = f.RawEnd
 				curJSONKey = text
-				proto.biz.observeKey(LocQuery, int32(id.Parent), text, profile.lookupBizAliasBit(text))
+				keyUse := text
+				if as := profile.lookupBizAliasTarget(text); as != "" {
+					keyUse = as
+				}
+				proto.biz.observeKey(LocQuery, int32(id.Parent), keyUse, -1)
 			case plans.FlowQueryValue:
 				if queryStart == 0 && f.RawStart > 0 {
 					queryStart = f.RawStart
