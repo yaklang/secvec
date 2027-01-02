@@ -97,6 +97,7 @@ func compilePayloadActions(languages *ragel.LanguagePlan, partitions *ragel.Part
 		ids.flags.bodyChunkZeroTerm, ids.flags.bodyChunkTrailer, ids.flags.bodyMPDisp,
 		ids.flags.bodyEmbeddedHTTP, ids.flags.bodyHeaderCand,
 		ids.flags.hdrBoundaryDashDash, ids.flags.hdrAdminPrefix,
+		ids.flags.morphemeTmplCue, ids.flags.morphemeProtoCue,
 		ids.flags.openAPIBad, ids.flags.systemdBad, ids.flags.ieXMLDataIslandID,
 		ids.flags.templateOperand, ids.flags.foreignDisplay, ids.flags.leadingMarkup,
 		ids.flags.privatePathEtcW2,

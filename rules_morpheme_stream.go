@@ -3,6 +3,7 @@ package secvec
 import (
 	"github.com/yaklang/minirehs/morpheme"
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldplan"
 )
 
 // Single-pass L0–L4 morpheme grammar-island observer registered inside the
@@ -549,7 +550,7 @@ type morphemeGateCompact struct {
 	networkFile, transfer, members, deep, ctrlDelim                                    bool
 }
 
-func computeMorphemeGate(n int, st *ragel.StreamStats) morphemeGateCompact {
+func computeMorphemeGate(c *ragel.ActionCtx, spec *embedRulesSpec, n int, st *ragel.StreamStats) morphemeGateCompact {
 	var g morphemeGateCompact
 	m := st.RawByteMask
 	t := st.RawTrim
@@ -586,6 +587,10 @@ func computeMorphemeGate(n int, st *ragel.StreamStats) morphemeGateCompact {
 	if hasDec {
 		spaces += st.NormSpaces
 	}
+
+	f := &spec.flags
+	sc := c.Scratch()
+	tmplCue := c.Flag(f.morphemeTmplCue) || (hasDec && sc.TrackHasFlag(ragel.TrackDecoded, f.morphemeTmplCue))
 
 	// Dispatch (shell separators / attached expansion / hash-spaced / cmd slash)
 	const sepNoAmp = 1<<';' | 1<<'>'
@@ -644,9 +649,9 @@ func computeMorphemeGate(n int, st *ragel.StreamStats) morphemeGateCompact {
 	g.htmlMarkup = (mask&(1<<'<'|1<<'>') == (1<<'<' | 1<<'>')) ||
 		(mask&(1<<'='|1<<'('|1<<')') == (1<<'='|1<<'('|1<<')') &&
 			(hi&((1<<('o'-64))|(1<<('O'-64))) != 0) && (hi&((1<<('n'-64))|(1<<('N'-64))) != 0))
-	g.template = (hi&(1<<('{'-64)|1<<('}'-64)) == (1<<('{'-64)|1<<('}'-64)) &&
-		(mask&(1<<'$'|1<<'#'|1<<'%') != 0 || st.RepeatAdj > 0 || evasionWide || hasDec)) ||
-		(mask&(1<<'<'|1<<'>') == (1<<'<'|1<<'>') && mask&(1<<'%'|1<<'#') != 0) ||
+	g.template = (tmplCue && (hi&(1<<('{'-64)|1<<('}'-64)) == (1<<('{'-64)|1<<('}'-64)) || mask&(1<<'<'|1<<'>') == (1<<'<'|1<<'>'))) ||
+		(hi&(1<<('{'-64)|1<<('}'-64)) == (1<<('{'-64)|1<<('}'-64)) &&
+			(evasionWide || (m[0]&(1<<'%') != 0 && !st.SingleLayerURL) || m[1]&(1<<('\\'-64)) != 0 || st.HexUniEsc > 0 || st.HTMLEntCount > 0)) ||
 		morphemeInterpolationRaw(n, t, m)
 	g.relative = relativeShape(st)
 
@@ -678,12 +683,23 @@ func computeMorphemeGate(n int, st *ragel.StreamStats) morphemeGateCompact {
 		(hasDec && !isHTTPURL && memberPathTrack(nt, nm, st.NormSpaces, evasionWide && st.NormHighBytes > 0, normTransformed)) ||
 		(t.FirstByte == '{' && t.LastByte == '}' && mask&(1<<'"'|1<<':') == (1<<'"'|1<<':'))
 	g.prop = propertyShape(st)
-	if (g.memberWrite || g.prop) && !evasionWide && m[1]&(1<<('\\'-64)) == 0 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 && m[0]&(1<<'%') == 0 {
-		low1 := hi | ((hi & 0x07fffffe) << 32)
-		const protoLetters = (uint64(1) << ('p' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('t' - 64))
-		const ctorLetters = (uint64(1) << ('c' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('s' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('u' - 64))
-		const clsLetters = (uint64(1) << ('c' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('a' - 64)) | (uint64(1) << ('s' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('r' - 64))
-		if low1&protoLetters != protoLetters && low1&ctorLetters != ctorLetters && low1&clsLetters != clsLetters {
+	if (g.memberWrite || g.prop) && !evasionWide && m[1]&(1<<('\\'-64)) == 0 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 && (m[0]&(1<<'%') == 0 || st.SingleLayerURL) {
+		protoHit := c.Flag(f.morphemeProtoCue) || (hasDec && sc.TrackHasFlag(ragel.TrackDecoded, f.morphemeProtoCue))
+		if !protoHit {
+			rawBits, okRaw := sc.LiteralFacts(ragel.TrackRaw)
+			if okRaw && rawBits&(1<<fieldplan.FactPrototype) != 0 {
+				protoHit = true
+			} else if !okRaw {
+				// Fallback when LiteralFacts wasn't populated (standalone test contexts)
+				protoHit = true
+			} else if hasDec {
+				decBits, okDec := sc.LiteralFacts(ragel.TrackDecoded)
+				if !okDec || decBits&(1<<fieldplan.FactPrototype) != 0 {
+					protoHit = true
+				}
+			}
+		}
+		if !protoHit {
 			g.memberWrite = false
 			g.prop = false
 		}
@@ -706,8 +722,8 @@ func computeMorphemeGate(n int, st *ragel.StreamStats) morphemeGateCompact {
 	return g
 }
 
-func morphemeGateAny(n int, st *ragel.StreamStats) bool {
-	g := computeMorphemeGate(n, st)
+func morphemeGateAny(c *ragel.ActionCtx, spec *embedRulesSpec, n int, st *ragel.StreamStats) bool {
+	g := computeMorphemeGate(c, spec, n, st)
 	return g.predicate || g.shell || g.htmlMarkup || g.indexed || g.memberCall || g.template || g.relative ||
 		g.memberWrite || g.counted || g.mapping || g.markup || g.tagged || g.prop ||
 		g.linePair || g.binding || g.message || g.escaped || g.networkFile || g.transfer ||
@@ -815,8 +831,28 @@ func evalMorphemeIsland(c *ragel.ActionCtx, s *morphemeStreamState) {
 		mode = morpheme.ModeForm
 	}
 
+	// Pre-L1 O(1) gate evaluation.
+	g := computeMorphemeGate(c, s.spec, n, st)
+
+	// Pre-L1 Zero-Workspace JSON fast certification: when a raw `{...}` JSON object
+	// has no non-JSON-safe structural or predicate cue, certify unique keys & shallow
+	// depth directly via islandJSONKeys.Project BEFORE invoking BeginField / igniteL1ASCII.
+	if g.members && !hasEscOrHigh && t.FirstByte == '{' && t.LastByte == '}' &&
+		!c.HasAnyChain() && st.HexUniEsc == 0 && st.HTMLEntCount == 0 &&
+		!g.message && !g.counted && !g.mapping && !g.markup && !g.tagged &&
+		!g.memberWrite && !g.prop && !g.relative && !g.template && !g.linePair &&
+		!g.binding && !g.escaped && !g.networkFile && !g.transfer && !g.indexed &&
+		!g.htmlMarkup && !g.memberCall && !g.ctrlDelim &&
+		!c.Flag(s.spec.flags.ssTrigUpload) && !c.Flag(s.spec.flags.morphemeTmplCue) &&
+		c.Reg(s.spec.regs.attributeEnd) == 0 &&
+		m[0]&((1<<'<')|(1<<'(')) == 0 && m[1]&(1<<('`'-64)) == 0 {
+		noDup, shallowOK := checkJSONDuplicateKeysAndDepthL2(islandJSONKeys.Project(buf, false), true)
+		if noDup && (shallowOK || !g.deep) {
+			return
+		}
+	}
+
 	// L1 Micro-DFA ignition (reuses s.lexBuf / s.lexWork -> 0 heap allocs).
-	g := computeMorphemeGate(n, st)
 	words := islandIdentifiers.BeginField(buf, 0, ragel.RunIndex{}, &s.lexBuf, &s.lexWork)
 	if g.members && !hasPct && !hasPlusNoSpace && t.FirstByte == '{' && t.LastByte == '}' {
 		words.RequestJSONKeys(islandJSONKeys, false)
@@ -1244,6 +1280,23 @@ func evalMorphemeIsland(c *ragel.ActionCtx, s *morphemeStreamState) {
 }
 
 func (m *docContextModule) morphemeStreamRules(b *ragel.Builder) {
+	f := &m.spec.flags
+	f.morphemeTmplCue = b.ObservationFlag()
+	f.morphemeProtoCue = b.ObservationFlag()
+
+	trMask := ragel.TrackMaskRaw | ragel.TrackMaskDecoded
+	// Exact 2-byte template transitions.
+	b.RuleFlag(f.morphemeTmplCue, b.GuardTrack(trMask, b.GuardOffsetBelow(4096, ciLitGroup(b,
+		"{{", "{%", "${", "#{", "%{", "<%", "<#",
+	))))
+	// Exact member-write / property-binding receiver stems.
+	b.RuleFlag(f.morphemeProtoCue, b.GuardTrack(trMask, b.GuardOffsetBelow(4096, ciLitGroup(b,
+		"__proto__",
+		"prototype.", "prototype[", "prototype]", `prototype"`, "prototype'", "prototype:",
+		"constructor.", "constructor[", "constructor]", `constructor"`, "constructor'", "constructor:",
+		"classloader.", "classloader[", "classloader]",
+	))))
+
 	m.spec.regs.morphemeDecision = b.Reg("morpheme_decision")
 	m.spec.regs.morphemeSpanStart = b.Reg("morpheme_span_start")
 	m.spec.regs.morphemeSpanEnd = b.Reg("morpheme_span_end")

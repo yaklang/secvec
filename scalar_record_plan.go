@@ -24,16 +24,21 @@ func selectTokenHeader(data []byte) (h tokenHeader) {
 }
 
 func (h *tokenHeader) value(i int, dst []byte) ([]byte, bool, bool) {
+	out, _, present, bad := h.valueMasked(i, dst, nil)
+	return out, present, bad
+}
+
+func (h *tokenHeader) valueMasked(i int, dst []byte, mask *[4]uint64) ([]byte, bool, bool, bool) {
 	f := h.fields[i]
 	if !f.String {
-		return nil, f.Present, f.Present
+		return nil, false, f.Present, f.Present
 	}
 	raw := h.data[f.Start:f.End]
 	if !f.Escaped || len(raw) > len(dst) {
-		return raw, true, false
+		return raw, false, true, false
 	}
-	out, _, _ := byteStringPlan.Decode(dst[:0:len(dst)], raw, nil)
-	return out, true, false
+	out, _, _ := byteStringPlan.Decode(dst[:0:len(dst)], raw, mask)
+	return out, mask != nil, true, false
 }
 
 const (
@@ -77,12 +82,20 @@ var tokenKeyIndicators = fieldplan.CompileFieldLiterals([]ragel.LiteralBit{
 })
 
 func hasPrivilegedClaimsSlice(claims []byte) bool {
-	m, _ := vecplan.ClaimTerms().Matches(claims)
+	return hasPrivilegedClaimsSliceMasked(claims, nil)
+}
+
+func hasPrivilegedClaimsSliceMasked(claims []byte, mask *[4]uint64) bool {
+	m, _ := vecplan.ClaimTerms().MatchesMasked(claims, mask)
 	return m != 0
 }
 
 func hasKidInjectionToken(kid []byte) bool {
-	m, _ := tokenKeyIndicators.Matches(kid)
+	return hasKidInjectionTokenMasked(kid, nil)
+}
+
+func hasKidInjectionTokenMasked(kid []byte, mask *[4]uint64) bool {
+	m, _ := tokenKeyIndicators.MatchesMasked(kid, mask)
 	return m != 0
 }
 
@@ -179,14 +192,19 @@ func (o *tokenObservations) segment(b []byte, s ragel.RunSeries) {
 	if eqFoldASCII(trimScalar(small), "none") && (string(small) != "none" || sig || future) {
 		o.altered = true
 	}
-	kid, _, badKid := h.value(1, uKid[:])
+	var kidMask [4]uint64
+	kid, hasKidMask, _, badKid := h.valueMasked(1, uKid[:], &kidMask)
+	var kidMaskPtr *[4]uint64
+	if hasKidMask {
+		kidMaskPtr = &kidMask
+	}
 	jku, _, badJku := h.value(2, uJku[:])
 	x5u, _, badX5u := h.value(3, uX5u[:])
 	if badKid || badJku || badX5u {
 		return
 	}
 	switch {
-	case len(kid) > 0 && hasKidInjectionToken(kid):
+	case len(kid) > 0 && hasKidInjectionTokenMasked(kid, kidMaskPtr):
 		o.add(tokenKey, true)
 	case sliceHasPrefixASCII(jku, "http://") || sliceHasPrefixASCII(x5u, "http://"):
 		o.add(tokenReference, true)
@@ -210,9 +228,16 @@ func readTokenObservations(b []byte) (out tokenObservations) {
 	if i := f.Marker; f.FirstEnd > 8 && f.FirstEnd <= 512 && i > 8 && i <= 512 && i+5 < len(b) && b[i+4] == 'J' && f.Frame >= 0 {
 		header := selectTokenHeader(b[f.Frame : i+1])
 		var key [256]byte
-		if kid, _, bad := header.value(1, key[:]); !bad && len(kid) > 0 && hasKidInjectionToken(kid) {
-			out.add(tokenKey, true)
-			return out
+		var keyMask [4]uint64
+		if kid, hasMask, _, bad := header.valueMasked(1, key[:], &keyMask); !bad && len(kid) > 0 {
+			var mp *[4]uint64
+			if hasMask {
+				mp = &keyMask
+			}
+			if hasKidInjectionTokenMasked(kid, mp) {
+				out.add(tokenKey, true)
+				return out
+			}
 		}
 	}
 	const fragments = 1<<headerFragment | 1<<payloadFragment | 1<<signatureFragment | 1<<algorithmFragment

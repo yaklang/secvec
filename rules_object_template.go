@@ -1102,7 +1102,7 @@ func (facts literalEvidence) objectDeser(b []byte, m *[4]uint64) string {
 	}
 
 	// 3a. Spring4Shell Java BeanWrapper ClassLoader property-binding path
-	if len(b) >= 24 && spring4ShellMaskPossible(m) && facts.classBinding(b) {
+	if len(b) >= 24 && spring4ShellMaskPossible(m) && facts.classBindingMasked(b, m) {
 		return "spring4shell_classloader_binding"
 	}
 
@@ -1146,7 +1146,7 @@ func (facts literalEvidence) objectDeser(b []byte, m *[4]uint64) string {
 			return chain
 		}
 	}
-	if len(b) >= 24 && rmiDGCMaskPossible(m) && facts.contains(b, 1<<factRMI|1<<factRMISink) {
+	if len(b) >= 24 && rmiDGCMaskPossible(m) && facts.containsMasked(b, m, 1<<factRMI|1<<factRMISink) {
 		return "java_rmi_dgc_deserialization"
 	}
 	if len(b) >= 15 && marshalBareMaskPossible(m) && facts.marshalToken(b) &&
@@ -1390,10 +1390,14 @@ func verifyPercentUTF16Template(b []byte) bool {
 }
 
 func (facts literalEvidence) classBinding(b []byte) bool {
-	if !facts.contains(b, 1<<factClassLoader) {
+	return facts.classBindingMasked(b, nil)
+}
+
+func (facts literalEvidence) classBindingMasked(b []byte, m *[4]uint64) bool {
+	if !facts.containsMasked(b, m, 1<<factClassLoader) {
 		return false
 	}
-	if facts.contains(b, 1<<factClassBinding) {
+	if facts.containsMasked(b, m, 1<<factClassBinding) {
 		return true
 	}
 	if otHas(b, "\\u002e") || otHas(b, "%2e") || otHas(b, "%25") {

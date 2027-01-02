@@ -1227,30 +1227,62 @@ func (p *httpProtocolFacts) observeTargetWire(target string, raw []byte, mask *[
 		pathBytes := p.wire.reqPath
 		const pathTrig0 = (1 << '%') | (1 << ';') | (1 << '.')
 		if len(pathBytes) > 0 && (mask[0]&pathTrig0 != 0 || mask[2]|mask[3] != 0 || (len(pathBytes) >= 2 && pathBytes[0] == '/' && pathBytes[1] == '/')) {
-			lo, _ := vecplan.WholePathMask().Matches(pathBytes)
-			if lo&(1<<vecplan.PathWireAnomaly) != 0 {
-				p.pathWireAlert = wireAlertSmuggling
-			} else if lo&(1<<vecplan.PathSeparator) != 0 {
-				if lo&(1<<vecplan.PathWirePercent) != 0 && len(pathBytes) <= 1024 {
-					var pbuf [1024]byte
-					if vecplan.DecodedPrivilege(urlUnquoteLoose(pathBytes, false, pbuf[:0])) {
+			// Every PathWireAnomaly / PathSeparator / PathWirePercent / PathPrivilege
+			// pattern requires '%' or ';'. Benign static/API paths with '.' only skip
+			// the automaton completely in O(1).
+			if mask[0]&((1<<'%')|(1<<';')) != 0 {
+				lo, _ := vecplan.WirePathAlertMask().MatchesMasked(pathBytes, mask)
+				if lo&(1<<vecplan.PathWireAnomaly) != 0 {
+					p.pathWireAlert = wireAlertSmuggling
+				} else if lo&(1<<vecplan.PathSeparator) != 0 {
+					if lo&(1<<vecplan.PathWirePercent) != 0 && len(pathBytes) <= 1024 {
+						var pbuf [1024]byte
+						if vecplan.DecodedPrivilege(urlUnquoteLoose(pathBytes, false, pbuf[:0])) {
+							p.pathWireAlert = wireAlertHPP
+						}
+					} else if lo&(1<<vecplan.PathPrivilege) != 0 {
 						p.pathWireAlert = wireAlertHPP
 					}
-				} else if lo&(1<<vecplan.PathPrivilege) != 0 {
-					p.pathWireAlert = wireAlertHPP
 				}
 			}
-			if p.pathNormBeh == 0 && (mask[0]&(1<<'%'|1<<';'|1<<'.') != 0 || (len(pathBytes) >= 2 && pathBytes[0] == '/' && pathBytes[1] == '/')) {
-				if np := pathNormalizationProofMasked(pathBytes, true, mask); np.family != "" {
-					p.pathNormBeh = scalarBehCode(np.family)
+			// O(1) sound gate for pathNormalizationProofMasked(pathBytes, true, mask):
+			// skips ordinary `/static/app.js`, `/assets/logo.png`, `/api/v1.0/users` with 0 scans.
+			if p.pathNormBeh == 0 && len(pathBytes) >= 4 && len(pathBytes) <= 512 && pathBytes[0] == '/' {
+				last := pathBytes[len(pathBytes)-1]
+				needNorm := mask[0]&((0xffffffff&^(1<<'\t'))|(1<<'%')|(1<<';')) != 0 ||
+					pathBytes[1] == '/' || pathBytes[1] == '\\' || pathBytes[1] == '.' ||
+					last == '.' || last == ' ' || last == '\t' ||
+					(len(pathBytes) >= 9 && pathBytes[len(pathBytes)-3] == '.' &&
+						(sliceHasSuffixASCII(pathBytes[:len(pathBytes)-3], ".php") ||
+							sliceHasSuffixASCII(pathBytes[:len(pathBytes)-3], ".phtml") ||
+							sliceHasSuffixASCII(pathBytes[:len(pathBytes)-3], ".cgi"))) ||
+					(len(pathBytes) >= 10 && (last == '/' || (last|0x20) == 's') &&
+						(sliceHasSuffixASCII(pathBytes, "/.htaccess") || sliceHasSuffixASCII(pathBytes, "/.htaccess/")))
+				if needNorm {
+					if np := pathNormalizationProofMasked(pathBytes, true, mask); np.family != "" {
+						p.pathNormBeh = scalarBehCode(np.family)
+					}
 				}
 			}
+			// Every filenamePath match accepted here requires PathUploadContext
+			// ("upload"/"uploads" or "files"+...+"tmp"). Gate with O(1) letter mask
+			// before invoking extensionTails / artifactPath on benign static assets.
 			if p.pathNormBeh == 0 && maskHas(mask, '.') && len(pathBytes) >= 10 &&
 				(p.method == "GET" || p.method == "HEAD" || p.method == "POST") {
-				if up := filenamePath(pathBytes, false, mask); up.family != "" &&
-					!(p.method == "POST" && up.chain == "uploaded_script_path") &&
-					(up.chain == "uploaded_script_path" || hasUploadDirSegment(pathBytes)) {
-					p.pathNormBeh = scalarBehCode(up.family)
+				low1 := mask[1] | ((mask[1] & 0x07fffffe) << 32)
+				const uploadDirLetters = (uint64(1) << ('u' - 64)) | (uint64(1) << ('p' - 64)) | (uint64(1) << ('l' - 64)) |
+					(uint64(1) << ('o' - 64)) | (uint64(1) << ('a' - 64)) | (uint64(1) << ('d' - 64))
+				const filesTmpLetters = (uint64(1) << ('f' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('l' - 64)) |
+					(uint64(1) << ('e' - 64)) | (uint64(1) << ('s' - 64)) | (uint64(1) << ('t' - 64)) |
+					(uint64(1) << ('m' - 64)) | (uint64(1) << ('p' - 64))
+				if (low1&uploadDirLetters == uploadDirLetters) || (low1&filesTmpLetters == filesTmpLetters) {
+					if hintLo, _ := vecplan.UploadDirHintMask().MatchesMasked(pathBytes, mask); hintLo != 0 {
+						if up := filenamePath(pathBytes, false, mask); up.family != "" &&
+							!(p.method == "POST" && up.chain == "uploaded_script_path") &&
+							(up.chain == "uploaded_script_path" || hasUploadDirSegment(pathBytes)) {
+							p.pathNormBeh = scalarBehCode(up.family)
+						}
+					}
 				}
 			}
 		}

@@ -26,6 +26,10 @@ func decodeHexNibble(c byte) byte {
 }
 
 func singlePercentDecodeUTF8(raw []byte, queryPlus bool, dst []byte) ([]byte, bool) {
+	return singlePercentDecodeUTF8Masked(raw, queryPlus, dst, nil)
+}
+
+func singlePercentDecodeUTF8Masked(raw []byte, queryPlus bool, dst []byte, mask *[4]uint64) ([]byte, bool) {
 	if cap(dst) < len(raw) {
 		if len(raw) > 16384 {
 			return nil, false
@@ -36,7 +40,7 @@ func singlePercentDecodeUTF8(raw []byte, queryPlus bool, dst []byte) ([]byte, bo
 	if queryPlus {
 		plan = formTextPlan
 	}
-	out, ok := plan.Decode(dst, raw, nil)
+	out, ok := plan.Decode(dst, raw, mask)
 	if !ok {
 		return nil, false
 	}

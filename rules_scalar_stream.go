@@ -865,8 +865,9 @@ func proveScalarFullWithLink(b []byte, mask *[4]uint64, c *ragel.ActionCtx, fact
 			}
 		} else if c.Track() == ragel.TrackDecoded && hasTwoPercentEscapes(b) {
 			var decBuf [maxProofBytes]byte
-			if dec, ok := singlePercentDecodeUTF8(b, true, decBuf[:0]); ok && len(dec) >= 4 && len(dec) < len(b) {
-				dm := computeBytePresenceMask(dec)
+			var dm [4]uint64
+			if dec, ok := singlePercentDecodeUTF8Masked(b, true, decBuf[:0], &dm); ok && len(dec) >= 4 && len(dec) < len(b) {
+				foldPreScanMask(&dm)
 				if p := proveScalarMasked(dec, &dm); p.family != "" {
 					return p
 				}
@@ -1207,11 +1208,12 @@ func mayBeDestinationMask(m *[4]uint64) bool {
 
 func proveDoublePercentScalar(raw []byte) scalarProof {
 	var d1 [maxProofBytes]byte
-	b1, ok1 := singlePercentDecodeUTF8(raw, true, d1[:0])
+	var m1 [4]uint64
+	b1, ok1 := singlePercentDecodeUTF8Masked(raw, true, d1[:0], &m1)
 	if !ok1 || len(b1) == 0 || len(b1) >= len(raw) {
 		return scalarProof{}
 	}
-	m1 := computeBytePresenceMask(b1)
+	foldPreScanMask(&m1)
 	if len(b1) >= 6 && (m1[0]&objTmplM0 != 0 || m1[1]&objTmplM1 != 0 || hasEvasionUTF8Bytes(&m1)) {
 		tb1 := trimScalar(b1)
 		if len(tb1) < 8 || (literalEvidence{}).canObjectTemplatePreMask(tb1, &m1) || escapedPickleOrNestedMaskPossible(&m1) {
@@ -1234,11 +1236,12 @@ func proveDoublePercentScalar(raw []byte) scalarProof {
 		return scalarProof{}
 	}
 	var d2 [maxProofBytes]byte
-	b2, ok2 := singlePercentDecodeUTF8(b1, true, d2[:0])
+	var m2 [4]uint64
+	b2, ok2 := singlePercentDecodeUTF8Masked(b1, true, d2[:0], &m2)
 	if !ok2 || len(b2) == 0 || len(b2) >= len(b1) {
 		return scalarProof{}
 	}
-	m2 := computeBytePresenceMask(b2)
+	foldPreScanMask(&m2)
 	if len(b2) >= 4 && (m2[0]&tmplCandM0 != 0 || m2[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(&m2)) {
 		if role, _ := scalarTemplate(b2); role != "" {
 			return scalarProof{ClassSSTI, role}
@@ -1281,9 +1284,10 @@ func proveDoublePercentScalar(raw []byte) scalarProof {
 	}
 	if maskHas(&m2, '%') && hasPctOrUniBytes(b2) {
 		var d3 [maxProofBytes]byte
-		b3, ok3 := singlePercentDecodeUTF8(b2, true, d3[:0])
+		var m3 [4]uint64
+		b3, ok3 := singlePercentDecodeUTF8Masked(b2, true, d3[:0], &m3)
 		if ok3 && len(b3) > 0 && len(b3) < len(b2) {
-			m3 := computeBytePresenceMask(b3)
+			foldPreScanMask(&m3)
 			if len(b3) >= 4 && (m3[0]&tmplCandM0 != 0 || m3[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(&m3)) {
 				if role, _ := scalarTemplate(b3); role != "" {
 					return scalarProof{ClassSSTI, role}
@@ -1894,6 +1898,8 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 		var sharedRF *referenceField
 		var rfEvalStore referenceField
 		var rawPctDec []byte
+		var rawPctMask [4]uint64
+		hasRawPctMask := false
 		if hasDest {
 			if c.Track() == ragel.TrackRaw && !maskHas(mask, 0) && maskHas(mask, '%') {
 				if maskHas(mask, '0') && len(b) >= 9 && len(b) <= 256 && nulEncodedNavigation(b) {
@@ -1928,11 +1934,16 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 			var decDestBuf [maxProofBytes]byte
 			var pctDec []byte
 			var rfPct referenceField
-			if findByte(evalDest, '%') >= 0 && c.Track() == ragel.TrackRaw && len(evalDest) <= maxProofBytes {
-				if dec, ok := singlePercentDecodeUTF8(evalDest, false, decDestBuf[:0]); ok && len(dec) > 0 && len(dec) < len(evalDest) {
+			sameAsRaw := len(evalDest) == len(b) && len(b) > 0 && &evalDest[0] == &b[0]
+			if c.Track() == ragel.TrackRaw && len(evalDest) <= maxProofBytes &&
+				((sameAsRaw && maskHas(mask, '%')) || (!sameAsRaw && findByte(evalDest, '%') >= 0)) {
+				var decMask [4]uint64
+				if dec, ok := singlePercentDecodeUTF8Masked(evalDest, false, decDestBuf[:0], &decMask); ok && len(dec) > 0 && len(dec) < len(evalDest) {
 					pctDec = dec
-					if len(evalDest) == len(b) && len(b) > 0 && &evalDest[0] == &b[0] {
+					if sameAsRaw {
 						rawPctDec = dec
+						rawPctMask = decMask
+						hasRawPctMask = true
 					}
 					if info := externalDestDomainInfoRef(dec, &rfPct); info != 0 && !dryRun {
 						c.SetReg(spec.regs.uriDestDomain, info)
@@ -2078,14 +2089,24 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 			}
 			if hasProve && c.Track() == ragel.TrackRaw && maskHas(mask, '%') && n >= 6 && n <= 512 {
 				dec := rawPctDec
+				var dm [4]uint64
+				hasDM := hasRawPctMask
+				if hasDM {
+					dm = rawPctMask
+				}
 				var pdecBuf [512]byte
 				if len(dec) == 0 && hasPctOrUniBytes(b) {
-					if d, ok := singlePercentDecodeUTF8(b, false, pdecBuf[:0]); ok && len(d) >= 4 && len(d) < len(b) {
+					if d, ok := singlePercentDecodeUTF8Masked(b, false, pdecBuf[:0], &dm); ok && len(d) >= 4 && len(d) < len(b) {
 						dec = d
+						hasDM = true
 					}
 				}
 				if len(dec) >= 4 && len(dec) < len(b) {
-					dm := computeBytePresenceMask(dec)
+					if hasDM {
+						foldPreScanMask(&dm)
+					} else {
+						dm = computeBytePresenceMask(dec)
+					}
 					if p := proveScalarMasked(dec, &dm); recordBeh(p) {
 						return true
 					}

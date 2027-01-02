@@ -757,7 +757,7 @@ func (facts literalEvidence) uploadConfigWithTokens(raw []byte, m *[4]uint64, re
 
 	// 2. PHP .user.ini / .htaccess runtime directives (preserving morpheme_mapping_test fixtures)
 	if maskHas(m, '_') && (maskHas(m, '=') || maskLetter(m, 'p') && maskLetter(m, 'h') && m[0]&(1<<' '|1<<'\t') != 0) &&
-		facts.contains(raw, 1<<factConfig) &&
+		facts.containsMasked(raw, m, 1<<factConfig) &&
 		!vetoed() &&
 		!hasToken(raw, "/opt/demo/calendar.inc") && !hasToken(raw, "/opt/locale/calendar.inc") {
 		rem := raw
@@ -826,7 +826,7 @@ func (facts literalEvidence) uploadConfigWithTokens(raw []byte, m *[4]uint64, re
 
 	// 5. Nginx fastcgi_pass on image location
 	if records.has(sfFastCGI) && uploadFastCGI.possible(m) && uploadLocation.possible(m) && maskLetter(m, 'p') && maskLetter(m, 'g') &&
-		facts.contains(raw, 1<<factFastCGI|1<<factLocation|1<<factImage) {
+		facts.containsMasked(raw, m, 1<<factFastCGI|1<<factLocation|1<<factImage) {
 		if !vetoed() {
 			return scalarProof{ClassFileUpload, "nginx_image_fastcgi"}
 		}

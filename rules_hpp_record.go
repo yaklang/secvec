@@ -398,6 +398,9 @@ func urlUnquoteLoose(raw []byte, plusSpace bool, dst []byte) []byte {
 	if cap(dst) < len(raw) {
 		return raw
 	}
+	if len(dst) == 0 && findByte(raw, '%') < 0 && (!plusSpace || findByte(raw, '+') < 0) {
+		return append(dst, raw...)
+	}
 	plan := containerPlan
 	if plusSpace {
 		plan = formContainerPlan

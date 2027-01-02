@@ -199,6 +199,7 @@ func registerRegionEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 		HasByteMask:     true,
 		OrActiveChain:   true,
 		RequireMinLen:   3,
+		RequireMaxLen:   4096,
 		SkipTracks:      (1 << ragel.TrackDecoded) | (1 << ragel.TrackBase64),
 		PostDecodeEOF:   true,
 	})
@@ -465,7 +466,7 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 		if ctx.Track() != ragel.TrackRaw || n < 3 || n > 4096 || st.HasFences ||
 			alreadyExploit ||
 			!morphemeL0Candidate(n, &st.RawTrim, &st.RawByteMask, st.Spaces) ||
-			(!morphemeGateAny(n, st) && !ctx.Flag(f.ssTrigUpload) && !(ctx.Flag(f.systemdBad) && st.RawByteMask[0]&(1<<'&') != 0)) {
+			(!morphemeGateAny(ctx, s, n, st) && !ctx.Flag(f.ssTrigUpload) && !(ctx.Flag(f.systemdBad) && st.RawByteMask[0]&(1<<'&') != 0)) {
 			entered &^= 1 << s.subs.morphemeIsland
 		} else if (ctx.Flag(s.flags.uriSchemeHTTP) || (st.HasDecoded && st.SingleLayerURL && (st.RawTrim.FirstByte|0x20 == 'h') && (st.NormTrim.FirstByte|0x20 == 'h') && sc.TrackHasFlag(ragel.TrackDecoded, s.flags.uriSchemeHTTP))) &&
 			!ctx.HasAnyChain() && (!st.HasDecoded || sc.TrackActiveChainWords(ragel.TrackDecoded) == [ragel.DirtyChainWords]uint64{}) &&

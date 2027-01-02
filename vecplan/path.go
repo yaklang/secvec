@@ -144,6 +144,34 @@ func compilePathMask(spec []ragel.LiteralBit) *ragel.LiteralMask {
 // WholePathMask returns the shared immutable automaton for the raw path.
 func WholePathMask() *ragel.LiteralMask { return wholePathMask }
 
+// WirePathAlertMask returns the minimal automaton for observeTargetWire's
+// wire anomaly / matrix-privilege bits (all patterns require '%' or ';').
+func WirePathAlertMask() *ragel.LiteralMask { return wirePathAlertMask }
+
+// UploadDirHintMask returns the minimal automaton for detecting candidate
+// PathUploadContext directory names ("upload", "files") on target paths.
+func UploadDirHintMask() *ragel.LiteralMask { return uploadDirHintMask }
+
+var wirePathAlertMask = func() *ragel.LiteralMask {
+	patterns := []ragel.LiteralBit{
+		{Bit: PathWireAnomaly, Text: "%ef%bc%8f"}, {Bit: PathWireAnomaly, Text: "/..%2f"},
+		{Bit: PathWireAnomaly, Text: "%2e%2e%2f"}, {Bit: PathWireAnomaly, Text: "%00"},
+		{Bit: PathWireAnomaly, Text: "%e2%88%95"}, {Bit: PathWireAnomaly, Text: "..%5c"},
+		{Bit: PathWireAnomaly, Text: "/..;/"}, {Bit: PathWireAnomaly, Text: "/.;/"},
+		{Bit: PathWirePercent, Text: "%"}, {Bit: PathSeparator, Text: ";"}, {Bit: PathSeparator, Text: "%3b"},
+	}
+	for _, t := range OverlongSpellings() {
+		patterns = append(patterns, ragel.LiteralBit{Bit: PathWireAnomaly, Text: t})
+	}
+	patterns = append(patterns, pathPrivilegeSpecs...)
+	return compilePathMask(patterns)
+}()
+
+var uploadDirHintMask = compilePathMask([]ragel.LiteralBit{
+	{Bit: 0, Text: "upload"},
+	{Bit: 1, Text: "files"},
+})
+
 var wholePathMask = func() *ragel.LiteralMask {
 	patterns := []ragel.LiteralBit{
 		{Bit: PathWireAnomaly, Text: "%ef%bc%8f"}, {Bit: PathWireAnomaly, Text: "/..%2f"},

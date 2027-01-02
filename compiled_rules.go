@@ -361,6 +361,8 @@ type payloadFlagIDs struct {
 	bodyHeaderCand          ragel.FlagID
 	hdrBoundaryDashDash     ragel.FlagID
 	hdrAdminPrefix          ragel.FlagID
+	morphemeTmplCue         ragel.FlagID
+	morphemeProtoCue        ragel.FlagID
 }
 
 type payloadSlotIDs struct {

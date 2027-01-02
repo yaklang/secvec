@@ -168,6 +168,8 @@ func (views *fieldProjections) checkLineViews(raw, dec []byte, isJSONStr bool, r
 	}
 	view := raw
 	var buf1, buf2 [1536]byte
+	var viewMask [4]uint64
+	hasViewMask := false
 	if wire.slash && (isJSONStr || rawFacts&lineJSON != 0) {
 		if jsonView != nil {
 			view = jsonView
@@ -179,9 +181,9 @@ func (views *fieldProjections) checkLineViews(raw, dec []byte, isJSONStr bool, r
 		if !isJSONStr {
 			p = formContainerPlan
 		}
-		var m [4]uint64
-		if v, ok := p.Decode(buf1[:0], raw, &m); ok {
+		if v, ok := p.Decode(buf1[:0], raw, &viewMask); ok {
 			view = v
+			hasViewMask = true
 		} else if norm.hasBreak() || decFacts&lineBreaks != 0 {
 			view = dec
 		}
@@ -195,19 +197,24 @@ func (views *fieldProjections) checkLineViews(raw, dec []byte, isJSONStr bool, r
 	if len(view) > 0 && len(view) == len(dec) && &view[0] == &dec[0] {
 		current = norm
 	} else if len(view) != len(raw) || &view[0] != &raw[0] {
-		current, independent = literalEvidence{}.projectLine(view, nil), true
+		var vm *[4]uint64
+		if hasViewMask {
+			vm = &viewMask
+		}
+		current, independent = literalEvidence{}.projectLine(view, vm), true
 	}
 	for round := 0; round < 2 && current.bits&(linePercent|lineUnicode) != 0; round++ {
 		dst := buf2[:0]
 		if round == 1 {
 			dst = buf1[:0]
 		}
-		v, ok := singlePercentDecodeUTF8(view, false, dst)
+		var roundMask [4]uint64
+		v, ok := singlePercentDecodeUTF8Masked(view, false, dst, &roundMask)
 		if !ok || len(v) >= len(view) {
 			break
 		}
 		view, independent = v, true
-		current = literalEvidence{}.projectLine(view, nil)
+		current = literalEvidence{}.projectLine(view, &roundMask)
 	}
 	if independent && len(view) <= 512 && current.high {
 		if p := fullwidthOrUnicodeCRLF(view); p.family != "" {

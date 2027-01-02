@@ -218,27 +218,34 @@ func foldedNonASCIISQLProof(raw, tb []byte) scalarProof {
 		return scalarProof{}
 	}
 	var norm [maxNumericView]byte
+	var nbMask [4]uint64
 	out := 0
 	for i := 0; i < len(tb) && out < len(norm); {
 		c := tb[i]
 		if c == '\t' || c == '\r' || c == '\n' {
 			norm[out] = ' '
+			nbMask[0] |= 1 << ' '
 			out++
 			i++
 			continue
 		}
 		if c == 0xe2 && i+2 < len(tb) && tb[i+1] == 0x80 && (tb[i+2] == 0xa8 || tb[i+2] == 0xa9) {
 			norm[out] = ' '
+			nbMask[0] |= 1 << ' '
 			out++
 			i += 3
 			continue
 		}
 		norm[out] = c
+		nbMask[c>>6] |= uint64(1) << (c & 63)
 		out++
 		i++
 	}
+	if nbMask[0]&((1<<' ')|(1<<'(')) == 0 {
+		return scalarProof{}
+	}
 	nb := norm[:out]
-	lo, _ := foldedSQLStmtMask.Matches(nb)
+	lo, _ := foldedSQLStmtMask.MatchesMasked(nb, &nbMask)
 	if lo == 0 {
 		return scalarProof{}
 	}
@@ -246,7 +253,8 @@ func foldedNonASCIISQLProof(raw, tb []byte) scalarProof {
 	if !matched {
 		return scalarProof{}
 	}
-	rawLo, _ := foldedSQLStmtMask.Matches(raw)
+	rawMask := computeBytePresenceMask(raw)
+	rawLo, _ := foldedSQLStmtMask.MatchesMasked(raw, &rawMask)
 	if (rawLo & lo) == lo {
 		return scalarProof{}
 	}
@@ -775,9 +783,9 @@ func (facts literalEvidence) proveScalarSkip(b []byte, m *[4]uint64, loader func
 			const cdispLetters = (uint64(1) << ('c' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('n' - 64)) |
 				(uint64(1) << ('t' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('i' - 64)) |
 				(uint64(1) << ('s' - 64)) | (uint64(1) << ('p' - 64))
-			canFname := (low1&fnameLetters) == fnameLetters && (m[0]&((1<<'=')|(1<<'*')|(1<<':')) != 0) && facts.contains(b, 1<<factFile)
-			canCDisp := (low1&cdispLetters) == cdispLetters && (m[0]&((1<<':')|(1<<'-')) == ((1 << ':') | (1 << '-'))) && facts.contains(b, 1<<factDisposition)
-			if canFname || canCDisp || (uploadH2Method.possible(m) && uploadH2Path.possible(m) && facts.contains(b, 1<<factPath)) {
+			canFname := (low1&fnameLetters) == fnameLetters && (m[0]&((1<<'=')|(1<<'*')|(1<<':')) != 0) && facts.containsMasked(b, m, 1<<factFile)
+			canCDisp := (low1&cdispLetters) == cdispLetters && (m[0]&((1<<':')|(1<<'-')) == ((1 << ':') | (1 << '-'))) && facts.containsMasked(b, m, 1<<factDisposition)
+			if canFname || canCDisp || (uploadH2Method.possible(m) && uploadH2Path.possible(m) && facts.containsMasked(b, m, 1<<factPath)) {
 				famMask |= pfUploadPart
 			}
 		}

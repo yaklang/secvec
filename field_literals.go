@@ -123,11 +123,19 @@ func (f literalEvidence) literalMargins(plan *ragel.LiteralBoundsPlan, full []by
 // For a value that was never streamed, defer the whole projection until
 // the first rule actually needs it. Subsequent queries read the same word.
 func (f *literalEvidence) resolve(b []byte) uint64 {
+	return f.resolveMasked(b, nil)
+}
+
+func (f *literalEvidence) resolveMasked(b []byte, m *[4]uint64) uint64 {
 	if !f.known {
 		if len(b) != f.size {
 			f.source = ragel.LiteralProjection{}
 		}
-		f.bits, _ = fragmentLiterals.Matches(b)
+		if m != nil {
+			f.bits, _ = fragmentLiterals.MatchesMasked(b, m)
+		} else {
+			f.bits, _ = fragmentLiterals.Matches(b)
+		}
 		f.known, f.size = true, len(b)
 	}
 	return f.bits
@@ -137,8 +145,12 @@ func (f *literalEvidence) contains(b []byte, bits uint64) bool {
 	return f.resolve(b)&bits == bits
 }
 
+func (f *literalEvidence) containsMasked(b []byte, m *[4]uint64, bits uint64) bool {
+	return f.resolveMasked(b, m)&bits == bits
+}
+
 func (f *literalEvidence) objectHits(b []byte, m *[4]uint64) uint64 {
-	hits := f.resolve(b) >> factObjectBase & (1<<(deserBitGadget+1) - 1)
+	hits := f.resolveMasked(b, m) >> factObjectBase & (1<<(deserBitGadget+1) - 1)
 	// Two declarations have trailing whitespace. If a match might have
 	// been lost to outer trimming, verify the smaller span independently.
 	const sensitive = 1<<deserBitProtoPollution | 1<<deserBitGadget
@@ -195,6 +207,15 @@ func compileTerms(terms ...string) *ragel.LiteralMask {
 }
 
 func (d termDictionary) read(b []byte) matchedTerms {
+	lo, _ := d.Matches(b)
+	return matchedTerms(lo)
+}
+
+func (d termDictionary) readMasked(b []byte, m *[4]uint64) matchedTerms {
+	if m != nil {
+		lo, _ := d.MatchesMasked(b, m)
+		return matchedTerms(lo)
+	}
 	lo, _ := d.Matches(b)
 	return matchedTerms(lo)
 }
