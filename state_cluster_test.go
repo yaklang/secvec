@@ -1184,7 +1184,7 @@ func TestSVecMomentsParallelWelfordMergeExact(t *testing.T) {
 
 func TestClusterDimSpecsCompletenessAndMonotonicity(t *testing.T) {
 	specs := AllClusterDimSpecs()
-	if len(specs) != ClusterFeatureDim || len(specs) != DimClusterVec || len(specs) != 96 {
+	if ClusterFeatureDim != 96 || DimClusterVec != 96 || len(specs) != 96 {
 		t.Fatalf("AllClusterDimSpecs length=%d want 96", len(specs))
 	}
 	validGroups := map[string]bool{

@@ -76,7 +76,7 @@ func stateModelTestBlob(mainBias, cutBenign, cutReview, cutBlock float64, headMa
 
 func TestStateModelDimSpecs(t *testing.T) {
 	specs := AllStateModelDimSpecs()
-	if len(specs) != DimStateModelVec || len(specs) != 104 {
+	if DimStateModelVec != 104 || len(specs) != 104 {
 		t.Fatalf("AllStateModelDimSpecs len=%d want 104", len(specs))
 	}
 	if DimStateModelActive != 99 || DimStateModelViewActor != 96 ||

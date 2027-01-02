@@ -4,7 +4,6 @@
 package secvec
 
 import (
-	"bytes"
 	"math"
 	"math/bits"
 )
@@ -544,6 +543,10 @@ func svecBackslashUnicodeCP(raw []byte, i int) (uint32, bool) {
 }
 
 func svecEncodingScanContainer(raw []byte, isJSON bool) (StateEncodingMask, int) {
+	return svecEncodingScanOpts(raw, isJSON, false)
+}
+
+func svecEncodingScanOpts(raw []byte, isJSON, plusIsSpace bool) (StateEncodingMask, int) {
 	var mask StateEncodingMask
 	n := len(raw)
 	nested := 0
@@ -636,7 +639,7 @@ func svecEncodingScanContainer(raw []byte, isJSON bool) (StateEncodingMask, int)
 				mask |= StateEncodingHTMLEntity
 			}
 		}
-		if svecIsB64Byte(c) {
+		if svecIsB64Byte(c) && !(plusIsSpace && c == '+') {
 			if b64Start < 0 {
 				b64Start = i
 			}
@@ -1182,7 +1185,7 @@ func svecProjectFocusFromPVec2x(v *SVec, fv *PVec2x, raw []byte, enc StateEncodi
 // svecProjectFocusFromPVec2xContainer is the HTTP-aware form that uses the
 // actual container type for JSON string escape handling.
 func svecProjectFocusFromPVec2xContainer(v *SVec, fv *PVec2x, raw []byte, enc StateEncodingMask, layers int, ghost bool, isJSON bool) {
-	svecProjectFocusFromPVec2xContainerKnownPct(v, fv, raw, enc, layers, ghost, isJSON, bytes.IndexByte(raw, '%') >= 0)
+	svecProjectFocusFromPVec2xContainerKnownPct(v, fv, raw, enc, layers, ghost, isJSON, indexByteSlice(raw, '%') >= 0)
 }
 
 func svecProjectFocusFromPVec2xContainerKnownPct(v *SVec, fv *PVec2x, raw []byte, enc StateEncodingMask, layers int, ghost bool, isJSON bool, hasPct bool) {
@@ -1223,6 +1226,105 @@ func svecProjectFocusFromPVec2xContainerKnownPct(v *SVec, fv *PVec2x, raw []byte
 	}
 	for i := 0; i < 12; i++ {
 		if x := fv[SketchDimStart+i]; x != 0 {
+			svecProjectValue(sketch[:], svecDomainS3Sketch^0x4cf5ad432745937f, uint64(100+i), x)
+		}
+	}
+	copy(v[DimSVecFocusRhythmSketch0:DimSVecFocusRhythmSketch0+4], sketch[:])
+}
+
+// svecApplyQueryPlusProse adjusts prose naturalness and symbol density for
+// form/query focus values where wire '+' encodes word spaces so single-pass
+// RawView QueryValues match form-decoded morphology. It reports true when the
+// decoded form text satisfies the clean-prose suppressor invariants without
+// breakout or injection syntax.
+func svecApplyQueryPlusProse(v *SVec, raw []byte) bool {
+	n := len(raw)
+	if v == nil || n == 0 {
+		return false
+	}
+	letters, spaces, digits, symbols, decodedLen := 0, 0, 0, 0, 0
+	hasDanger := false
+	for i := 0; i < n; i++ {
+		c := raw[i]
+		if c == '%' && i+2 < n {
+			hi, lo := unhex(raw[i+1]), unhex(raw[i+2])
+			if hi >= 0 && lo >= 0 {
+				c = byte(hi<<4 | lo)
+				i += 2
+			}
+		} else if c == '+' {
+			c = ' '
+		}
+		decodedLen++
+		switch {
+		case (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80:
+			letters++
+		case c >= '0' && c <= '9':
+			digits++
+		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
+			spaces++
+		default:
+			symbols++
+			switch c {
+			case '<', '>', '\'', '"', '`', ';', '|', '$', '=', '(', ')', '{', '}', '[', ']', '\\':
+				hasDanger = true
+			}
+		}
+	}
+	if spaces == 0 || decodedLen == 0 {
+		return false
+	}
+	prose := svecProseScore(decodedLen, letters, spaces, digits, symbols)
+	if prose > v[DimSVecFocusProseNat] {
+		v[DimSVecFocusProseNat] = svecClamp01f(prose)
+	}
+	symDen := svecClamp01(float64(symbols) / float64(decodedLen))
+	if symDen < v[DimSVecFocusSymbolDensity] {
+		v[DimSVecFocusSymbolDensity] = symDen
+	}
+	return !hasDanger && v[DimSVecFocusProseNat] >= 0.68 && symDen < 0.14
+}
+
+// svecProjectFocusFromCapturedFacts projects the single-pass PVec2x facts
+// captured on svecFieldSummary into the SVec S3 focus subspace without
+// rescanning raw focus bytes when sparseActive drops a clean field from w.out.
+func svecProjectFocusFromCapturedFacts(v *SVec, f *svecFieldSummary, enc StateEncodingMask, layers int, ghost bool, isJSON bool, hasPct bool) {
+	if v == nil || f == nil {
+		return
+	}
+	v[DimSVecFocusScalarPurity] = f.vecPurity
+	v[DimSVecFocusProseNat] = f.vecProse
+	v[DimSVecFocusLenLog] = f.vecLenLog
+	v[DimSVecFocusEntropy] = f.vecEnt
+	v[DimSVecFocusEntropyJump] = f.vecEntJump
+	v[DimSVecFocusSymbolDensity] = f.vecSym
+	quoteImb := f.vecQuote
+	bracketDepth := f.vecBracket
+	if hasPct {
+		if q, b, decodedPct := svecDecodedFocusDelimiters(f.raw, isJSON); decodedPct && len(f.raw) > 0 {
+			quoteImb = max(quoteImb, q)
+			bracketDepth = max(bracketDepth, b)
+		}
+	}
+	v[DimSVecFocusQuoteImbalance] = quoteImb
+	v[DimSVecFocusBracketDepth] = bracketDepth
+	v[DimSVecDecodeDepth] = max(f.vecNestEnc, svecClamp01(float64(layers)/3.0))
+	ev := svecEvasionFromMask(enc)
+	ev = max(ev, f.vecURLEnc*.55)
+	ev = max(ev, f.vecUniEsc)
+	ev = max(ev, f.vecPacker)
+	if ghost && ev < .85 {
+		ev = .85
+	}
+	v[DimSVecEvasionEncoding] = svecClamp01f(ev)
+	var sketch [4]float32
+	for i := 0; i < 8; i++ {
+		if x := f.vecTrans[i]; x != 0 {
+			svecProjectValue(sketch[:], svecDomainS3Sketch, uint64(i), x)
+		}
+	}
+	for i := 0; i < 12; i++ {
+		if x := f.vecSketch[i]; x != 0 {
 			svecProjectValue(sketch[:], svecDomainS3Sketch^0x4cf5ad432745937f, uint64(100+i), x)
 		}
 	}

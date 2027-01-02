@@ -9,7 +9,291 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strconv"
+
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/plans"
+	"github.com/yaklang/secvec/vecplan"
 )
+
+const (
+	svecPathNonDigit uint16 = 1 << iota
+	svecPathNonHex
+	svecPathSpecial
+	svecPathHigh
+	svecPathPercent
+	svecPathPlus
+	svecPathNeedsFold uint16 = 1 << 8
+)
+
+var svecPathFields = func() *ragel.DelimiterPlan {
+	var classes [256]uint16
+	for i := range classes {
+		c := byte(i)
+		if c < '0' || c > '9' {
+			classes[i] |= svecPathNonDigit
+		}
+		if unhex(c) < 0 {
+			classes[i] |= svecPathNonHex
+		}
+		if c >= 'A' && c <= 'Z' {
+			classes[i] |= svecPathNeedsFold
+		}
+		if c >= 0x80 {
+			classes[i] |= svecPathHigh
+		}
+	}
+	for _, c := range []byte("'\"<>()${};|%") {
+		classes[c] |= svecPathSpecial
+	}
+	classes['%'] |= svecPathPercent
+	classes['+'] |= svecPathPlus
+	return ragel.CompileDelimiterPlan("/", "+", classes)
+}()
+
+var svecPathParamNames = [16]string{
+	"path.0", "path.1", "path.2", "path.3", "path.4", "path.5", "path.6", "path.7",
+	"path.8", "path.9", "path.10", "path.11", "path.12", "path.13", "path.14", "path.15",
+}
+
+func svecPathIndexName(i int) string {
+	if i >= 0 && i < len(svecPathParamNames) {
+		return svecPathParamNames[i]
+	}
+	return "path." + strconv.Itoa(i)
+}
+
+func svecIsEmbeddedURLSchemeSeg(seg []byte) bool {
+	if len(seg) < 4 {
+		return false
+	}
+	if seg[len(seg)-1] == ':' {
+		scheme := seg[:len(seg)-1]
+		for i := 0; i < len(scheme); i++ {
+			c := scheme[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (i > 0 && ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'))) {
+				return false
+			}
+		}
+		return httpHasPrefixFold(seg, "http:") || httpHasPrefixFold(seg, "https:") ||
+			httpHasPrefixFold(seg, "gopher:") || httpHasPrefixFold(seg, "dict:") ||
+			httpHasPrefixFold(seg, "file:") || httpHasPrefixFold(seg, "ftp:") ||
+			httpHasPrefixFold(seg, "tftp:") || httpHasPrefixFold(seg, "ldap:") ||
+			httpHasPrefixFold(seg, "ldaps:") || httpHasPrefixFold(seg, "rmi:") ||
+			httpHasPrefixFold(seg, "phar:") || httpHasPrefixFold(seg, "expect:")
+	}
+	return httpHasPrefixFold(seg, "http%3a") || httpHasPrefixFold(seg, "https%3a") ||
+		httpHasPrefixFold(seg, "gopher%3a") || httpHasPrefixFold(seg, "dict%3a") || httpHasPrefixFold(seg, "file%3a")
+}
+
+func svecIsEmbeddedHostAuthoritySeg(seg []byte) bool {
+	if len(seg) < 4 {
+		return false
+	}
+	if seg[0] == '[' && seg[len(seg)-1] == ']' && indexByteSlice(seg, ':') > 0 {
+		return true
+	}
+	if seg[0] >= '0' && seg[0] <= '9' && (indexByteSlice(seg, '.') > 0 || httpHasPrefixFold(seg, "0x")) {
+		s, r := scoreObfuscatedNumericHost(seg)
+		return s > 0 || r > 0
+	}
+	return false
+}
+
+// Single-pass FieldSession observation hooks invoked only when w.svecOn is true.
+
+func (w *HTTPRegionWorkspace) svecObserveMethod(method string) {
+	if w == nil || !w.svecOn {
+		return
+	}
+	w.svec.setMethod(method)
+}
+
+func (w *HTTPRegionWorkspace) svecObserveHeaderName(propID uint16, propRole ragel.Role, name string) {
+	if w == nil || !w.svecOn {
+		return
+	}
+	if propID == 0 && propRole != 0 {
+		propID = plans.RequestHeaderPlan().Identify(stringBytesView(name)).ID
+	}
+	w.emitSt.pendingHeaderPropID = propID
+	// Minirehs splits Cookie headers directly into FlowCookieName/FlowCookieValue
+	// without emitting FlowHeaderValue, so record the Cookie header line here.
+	if propRole == plans.HeaderCookie {
+		w.svec.addHeaderKey(propID, stringBytesView(name), nil)
+	}
+}
+
+func (w *HTTPRegionWorkspace) svecObserveHeaderValue(propID uint16, propRole ragel.Role, hdrName string, val []byte) {
+	if w == nil || !w.svecOn || propRole == plans.HeaderCookie {
+		return
+	}
+	w.svec.addHeaderKey(propID, stringBytesView(hdrName), val)
+}
+
+func (w *HTTPRegionWorkspace) svecObserveCookiePair(name string, val []byte, bare bool) {
+	if w == nil || !w.svecOn || bare {
+		return
+	}
+	w.svec.observeCookiePair(stringBytesView(name), val)
+}
+
+func (w *HTTPRegionWorkspace) svecObserveTarget(rawTarget []byte) {
+	if w == nil || !w.svecOn {
+		return
+	}
+	c := &w.svec
+	rawPath := rawTarget
+	if q := indexByteSlice(rawPath, '?'); q >= 0 {
+		rawPath = rawPath[:q]
+	}
+	if len(rawPath) > 0 {
+		c.pathMaskLo, _ = vecplan.WholePathMask().Matches(rawPath)
+	} else {
+		c.pathMaskLo = 0
+	}
+	ep := append(w.frame.endpoint[:0], w.emitSt.method...)
+	ep = append(ep, ' ')
+	c.hasDynPath = false
+	c.lastDynPathSeg = nil
+	c.lastDynPathIdx = 0
+	recordDyn := func(kind svecPathKind, curIdx int, seg []byte, leaf bool) {
+		c.addPathDynamic(kind, seg, leaf)
+		if c.hasDynPath {
+			// Prior dynamic path segment contributed to S2 param schema and count.
+			prevName := svecPathIndexName(c.lastDynPathIdx)
+			locIdx := svecLocIndex(LocPath)
+			entry := c.paramCacheEntry(locIdx, LocPath, prevName)
+			c.endpointParamCount++
+			if entry != nil {
+				applySVecProjSlot(&c.s2, entry.prmProj[0], .65)
+			} else {
+				applySVecProjSlot(&c.s2, makeSVecParamProjSlot(locIdx, 0, prevName), .65)
+			}
+		}
+		c.hasDynPath = true
+		c.lastDynPathSeg = seg
+		c.lastDynPathIdx = curIdx
+	}
+	if len(rawPath) == 0 || (len(rawPath) == 1 && rawPath[0] == '/') {
+		ep = append(ep, '/')
+	} else {
+		lo := 0
+		for lo < len(rawPath) && rawPath[lo] == '/' {
+			lo++
+		}
+		hi := len(rawPath)
+		for hi > lo && rawPath[hi-1] == '/' {
+			hi--
+		}
+		if lo >= hi {
+			ep = append(ep, '/')
+		} else {
+			prefixLen := len(ep)
+			segIdx := 0
+			pos := lo
+			for pos <= hi {
+				size, mask, _ := svecPathFields.Span(rawPath[pos:hi])
+				segStart, segEnd := pos, pos+size
+				hasMoreSegs := segEnd < hi
+				seg := rawPath[segStart:segEnd]
+				curIdx := segIdx
+				segIdx++
+				pos = segEnd + 1
+				if len(seg) == 0 {
+					continue
+				}
+				if hasMoreSegs && (seg[len(seg)-1] == ':' || mask&svecPathPercent != 0) && svecIsEmbeddedURLSchemeSeg(seg) {
+					emb := rawPath[segStart:]
+					ep = append(ep, "/{suspect}"...)
+					recordDyn(svecPathSuspect, curIdx, emb, true)
+					break
+				}
+				switch {
+				case mask&svecPathNonDigit == 0:
+					ep = append(ep, "/{int}"...)
+					recordDyn(svecPathInt, curIdx, seg, !hasMoreSegs)
+				case isUUIDSegBytes(seg):
+					ep = append(ep, "/{uuid}"...)
+					recordDyn(svecPathUUID, curIdx, seg, !hasMoreSegs)
+				case len(seg) >= 16 && mask&svecPathNonHex == 0:
+					ep = append(ep, "/{hex}"...)
+					recordDyn(svecPathHex, curIdx, seg, !hasMoreSegs)
+				case mask&svecPathSpecial != 0 || (len(seg) == 2 && seg[0] == '.' && seg[1] == '.') || svecIsEmbeddedHostAuthoritySeg(seg):
+					ep = append(ep, "/{suspect}"...)
+					recordDyn(svecPathSuspect, curIdx, seg, !hasMoreSegs)
+				default:
+					c.addPathStatic(seg, !hasMoreSegs)
+					ep = append(ep, '/')
+					if mask&(svecPathHigh|svecPathNeedsFold) == 0 {
+						ep = append(ep, seg...)
+					} else {
+						for i := 0; i < len(seg); i++ {
+							ep = append(ep, asciiLowerLUT[seg[i]])
+						}
+					}
+				}
+			}
+			if len(ep) == prefixLen {
+				ep = append(ep, '/')
+			}
+		}
+	}
+	w.frame.endpoint = ep
+	c.finishRoute(ep)
+}
+
+const svecSensitivePathMask = (uint64(1) << vecplan.PathSensitiveSuffix) |
+	(uint64(1) << vecplan.PathSensitiveComposite) |
+	(uint64(1) << vecplan.PathSensitiveContains) |
+	(uint64(1) << vecplan.PathComment)
+
+func (w *HTTPRegionWorkspace) svecObserveSlot(idx int, part ragel.FlowPart, loc ParamLocation, name string, raw []byte, container uint8, depth int, isIdent bool, rawMask *[4]uint64, vec *PVec2x, fullSignal bool) {
+	if w == nil || !w.svecOn {
+		return
+	}
+	if isIdent {
+		w.svec.addIneligibleSlot(idx)
+		return
+	}
+	if part == plans.FlowTarget {
+		if w.svec.hasDynPath {
+			seg := w.svec.lastDynPathSeg
+			w.svec.addParamWithFacts(idx, LocPath, svecPathIndexName(w.svec.lastDynPathIdx), seg, 0, 0, false, nil, nil, fullSignal)
+		} else if w.svec.pathMaskLo&svecSensitivePathMask != 0 {
+			w.svec.addParamWithFacts(idx, LocPath, "_uri_path", raw, 0, 0, false, rawMask, vec, fullSignal)
+		} else {
+			w.svec.addIneligibleSlot(idx)
+		}
+		return
+	}
+	w.svec.addParamWithFacts(idx, loc, name, raw, container, depth, false, rawMask, vec, fullSignal)
+}
+
+// svecObserveGlobalGenre mirrors w.aggregate.shape genre accumulation while
+// excluding non-sensitive _uri_path slots (which represent whole raw target
+// strings rather than dynamic segments or parameters) and sparse-skipped fields.
+func (w *HTTPRegionWorkspace) svecObserveGlobalGenre(idx int, part ragel.FlowPart, v *PVec2x) {
+	if w == nil || !w.svecOn || v == nil || idx < 0 || idx >= len(w.svec.fields) || !w.svec.fields[idx].eligible {
+		return
+	}
+	if part == plans.FlowTarget && w.svec.pathMaskLo&svecSensitivePathMask == 0 {
+		return
+	}
+	c := &w.svec
+	if x := svecClamp01f(v[Dim2xSuppressProse]); x > c.s4GenreMax[0] {
+		c.s4GenreMax[0] = x
+	}
+	if x := svecClamp01f(max(v[Dim2xSuppressSourceCode], v[Dim2xSuppressMinifiedJS])); x > c.s4GenreMax[1] {
+		c.s4GenreMax[1] = x
+	}
+	if x := svecClamp01f(v[Dim2xSuppressArticleHTML]); x > c.s4GenreMax[2] {
+		c.s4GenreMax[2] = x
+	}
+	if x := svecClamp01f(max(v[Dim2xSuppressCleanStruct], max(v[Dim2xSuppressSafeURI], v[DimBenignConfigSysSignal]))); x > c.s4GenreMax[3] {
+		c.s4GenreMax[3] = x
+	}
+}
 
 func svecPeak(g *HTTPGlobalVector, d int) float32 {
 	if d < 0 || d >= len(g) {
@@ -206,13 +490,16 @@ func svecResourceGranularityEntry(c *svecCollector, ep []byte, block *[40]float3
 	return .35
 }
 
-func svecFramingAnomaly(stats *HTTPScanStats) float32 {
-	if stats == nil {
+func svecFramingAnomaly(stats *HTTPScanStats, hppGroups int) float32 {
+	if stats == nil && hppGroups == 0 {
 		return 0
 	}
 	score := float32(0)
-	if stats.HPPMergedGroups > 0 {
-		score = max(score, svecClamp01(.55+.12*float64(stats.HPPMergedGroups)))
+	if hppGroups > 0 {
+		score = max(score, svecClamp01(.55+.12*float64(hppGroups)))
+	}
+	if stats == nil {
+		return score
 	}
 	if stats.DeclaredCodingMismatches > 0 {
 		score = max(score, svecClamp01(.65+.10*float64(stats.DeclaredCodingMismatches)))
@@ -316,7 +603,7 @@ func svecElectFocus(w *HTTPRegionWorkspace, c *svecCollector) (int, *svecFieldSu
 	}
 	hasPrimary := false
 	for i := range c.fields {
-		if !c.fields[i].ambient {
+		if c.fields[i].eligible && !c.fields[i].ambient {
 			hasPrimary = true
 			break
 		}
@@ -396,11 +683,15 @@ func svecElectFocus(w *HTTPRegionWorkspace, c *svecCollector) (int, *svecFieldSu
 				risk = 1
 			}
 		}
-		if !svecAmbientFieldEligible(s, hasPrimary, 0, risk, 0) {
+		if !svecAmbientFieldEligible(s, hasPrimary, s.rankHint, risk, s.vecMaxAtk) {
 			continue
 		}
 		purity := svecClamp01f(s.purityHint)
-		score := risk + .40*(1-purity) + .25*locWeight(s.locIndex)
+		baseRank := risk
+		if s.rankHint > baseRank {
+			baseRank = s.rankHint
+		}
+		score := baseRank + .40*(1-purity) + .25*locWeight(s.locIndex)
 		if score > bestScore || score == bestScore && svecFocusTieWins(c, i, bestIdx) {
 			bestScore, bestIdx = score, i
 		}
@@ -558,13 +849,41 @@ func finalizeHTTPState(w *HTTPRegionWorkspace, out svecHTTPOutcome, meta Observe
 	}
 	declaredCT := ""
 	if w != nil {
-		declaredCT = w.budget.declaredCT
+		declaredCT = w.emitSt.proto.firstCT
+		if declaredCT == "" {
+			declaredCT = w.budget.declaredCT
+		}
 	}
 	v[DimSVecContainerComplexity] = svecContainerComplexityFromStats(c, stats, declaredCT)
 	paramCount := c.endpointParamCount
 	v[DimSVecParamCountLog] = svecClamp01(math.Log1p(float64(paramCount)) / math.Log1p(64))
 	v[DimSVecBizAuthSensitive] = svecBizAuthSensitiveEntry(c.lex, ep, routeEntry, c.bizAuthField, c.authPresence)
-	v[DimSVecBizContentIO] = svecBizContentIOEntry(c.lex, ep, routeEntry, c.containerMax, c.bizContentField, stats)
+	v[DimSVecBizContentIO] = svecBizContentIOEntry(c.lex, ep, routeEntry, c.containerMax, c.bizContentField, stats, c.payloadBytes)
+	if c.pathMaskLo != 0 {
+		pm := c.pathMaskLo
+		if pm&(1<<vecplan.PathBulk) != 0 && v[DimSVecResourceGranularity] < 1.0 && v[DimSVecResourceGranularity] > 0 {
+			v[DimSVecResourceGranularity] = 1.0
+		}
+		if pm&(1<<vecplan.PathAuth) != 0 {
+			v[DimSVecBizAuthSensitive] = max(v[DimSVecBizAuthSensitive], float32(.95))
+		}
+		if pm&(1<<vecplan.PathAdmin) != 0 {
+			adminW := float32(.92)
+			if pm&(1<<vecplan.PathAuth|1<<vecplan.PathBulk) != 0 {
+				adminW = .35
+			}
+			if pm&(1<<vecplan.PathDebug) != 0 && adminW > .30 {
+				adminW = .25
+			}
+			v[DimSVecBizAuthSensitive] = max(v[DimSVecBizAuthSensitive], adminW)
+		}
+		if pm&(1<<vecplan.PathUpload) != 0 && (c.methodClass == 2 || c.methodClass == 3) {
+			v[DimSVecBizContentIO] = max(v[DimSVecBizContentIO], float32(.85))
+		}
+		if pm&(1<<vecplan.PathRPC) != 0 {
+			v[DimSVecBizContentIO] = max(v[DimSVecBizContentIO], float32(.95))
+		}
+	}
 	if w != nil {
 		b := &w.budget.block
 		if svecBlockPeak(b, Dim2xHTTPIsStaticExt) >= .5 {
@@ -591,8 +910,19 @@ func finalizeHTTPState(w *HTTPRegionWorkspace, out svecHTTPOutcome, meta Observe
 	var retainedFocus *HTTPRegion
 	var focusMorph svecMorph
 	hasFocusMorph := false
+	queryPlusCleanProse := false
+	hppGroups := 0
+	if stats != nil {
+		hppGroups = stats.HPPMergedGroups
+	}
+	if w != nil {
+		hppGroups += w.queryHPP.dupGroupCount() + w.formHPP.dupGroupCount()
+		if w.emitSt.proto.jsonHPP {
+			hppGroups++
+		}
+	}
 	index, focus, ok := svecElectFocus(w, c)
-	framing := svecFramingAnomaly(stats)
+	framing := svecFramingAnomaly(stats, hppGroups)
 	ghost := stats != nil && stats.GhostBits != 0
 	if ok && focus != nil {
 		focusIdx = index
@@ -608,18 +938,43 @@ func finalizeHTTPState(w *HTTPRegionWorkspace, out svecHTTPOutcome, meta Observe
 			}
 		}
 		focusIsJSON := focus.container == httpJSON
-		if retainedFocus != nil {
-			fv := PVec2x(retainedFocus.Vector)
-			hasPct, hasEscOrAmp := svecScanEscapeHints(focus.raw)
+		plusIsSpace := focus.locIndex == uint8(svecLocIndex(LocQuery)) || (focus.locIndex == uint8(svecLocIndex(LocBody)) && focus.container == httpForm)
+		// Dynamic path segments represent a single segment extracted from FlowTarget,
+		// whereas retainedFocus.Vector summarizes the whole raw target string; use
+		// segment morphology for pure dynamic path segments (hasVec == false) so
+		// purity/length match, while full _uri_path slots use their projected vector.
+		if retainedFocus != nil && (focus.locIndex != uint8(svecLocIndex(LocPath)) || focus.hasVec) ||
+			focus.hasVec && focus.locIndex != uint8(svecLocIndex(LocPath)) {
+			var hasPct, hasEscOrAmp, hasPlus, hasSpace bool
+			if focus.hasRawMask {
+				hasPct = focus.rawMask[0]&(uint64(1)<<'%') != 0
+				hasEscOrAmp = (focus.rawMask[1]&(uint64(1)<<('\\'-64)) | focus.rawMask[0]&(uint64(1)<<'&')) != 0
+				hasPlus = focus.rawMask[0]&(uint64(1)<<'+') != 0
+				hasSpace = focus.rawMask[0]&(uint64(1)<<' ') != 0
+			} else {
+				hasPct, hasEscOrAmp = svecScanEscapeHints(focus.raw)
+				if plusIsSpace {
+					hasPlus = indexByteSlice(focus.raw, '+') >= 0
+					hasSpace = indexByteSlice(focus.raw, ' ') >= 0
+				}
+			}
 			var focusEnc StateEncodingMask
 			var layers int
 			if len(focus.raw) >= 16 || hasPct || hasEscOrAmp {
-				focusEnc, layers = svecEncodingScanContainer(focus.raw, focusIsJSON)
+				focusEnc, layers = svecEncodingScanOpts(focus.raw, focusIsJSON, plusIsSpace && hasPlus && !hasSpace)
 			}
 			if w != nil && index >= 0 && index < len(w.views.fields) && int(w.views.fields[index].layers) > layers {
 				layers = int(w.views.fields[index].layers)
 			}
-			svecProjectFocusFromPVec2xContainerKnownPct(&v, &fv, focus.raw, focusEnc, layers, ghost, focusIsJSON, hasPct)
+			if retainedFocus != nil {
+				fv := PVec2x(retainedFocus.Vector)
+				svecProjectFocusFromPVec2xContainerKnownPct(&v, &fv, focus.raw, focusEnc, layers, ghost, focusIsJSON, hasPct)
+			} else {
+				svecProjectFocusFromCapturedFacts(&v, focus, focusEnc, layers, ghost, focusIsJSON, hasPct)
+			}
+			if plusIsSpace && hasPlus && !hasSpace {
+				queryPlusCleanProse = svecApplyQueryPlusProse(&v, focus.raw)
+			}
 			enc |= focusEnc
 		} else {
 			m := svecComputeMorphContainer(focus.raw, focusIsJSON)
@@ -676,6 +1031,17 @@ func finalizeHTTPState(w *HTTPRegionWorkspace, out svecHTTPOutcome, meta Observe
 					svecProjectS4GenresFrom2x(&v, func(d int) float32 { return svecClamp01f(fv[d]) })
 					genresDone = true
 				}
+			} else if focusSummary.hasVec && focusSummary.locIndex != uint8(svecLocIndex(LocPath)) {
+				encComplex := max(focusSummary.vecURLEnc, max(focusSummary.vecNestEnc, max(focusSummary.vecUniEsc, focusSummary.vecPacker)))
+				if focusSummary.vecMaxAtk >= .10 || focusSummary.vecQuote >= .30 ||
+					encComplex >= .35 || v[DimSVecEvasionEncoding] >= .35 || out.alert || out.review {
+					focusSuspicious = true
+					v[DimSVecGenreProse] = focusSummary.vecGenre[0]
+					v[DimSVecGenreCodeJS] = focusSummary.vecGenre[1]
+					v[DimSVecGenreMarkupHTML] = focusSummary.vecGenre[2]
+					v[DimSVecGenreCleanStructCfg] = focusSummary.vecGenre[3]
+					genresDone = true
+				}
 			} else if hasFocusMorph {
 				if focusMorph.quoteImbalance >= .30 || focusMorph.evasion >= .35 || out.alert || out.review {
 					focusSuspicious = true
@@ -688,7 +1054,13 @@ func finalizeHTTPState(w *HTTPRegionWorkspace, out svecHTTPOutcome, meta Observe
 			}
 		}
 		if !genresDone {
-			svecProjectS4GenresFrom2x(&v, func(d int) float32 { return svecPeak(g, d) })
+			v[DimSVecGenreProse] = c.s4GenreMax[0]
+			v[DimSVecGenreCodeJS] = c.s4GenreMax[1]
+			v[DimSVecGenreMarkupHTML] = c.s4GenreMax[2]
+			v[DimSVecGenreCleanStructCfg] = c.s4GenreMax[3]
+		}
+		if queryPlusCleanProse && !out.alert && !out.review && v[DimSVecFocusQuoteImbalance] < .48 && v[DimSVecGenreProse] < .94 {
+			v[DimSVecGenreProse] = .94
 		}
 	}
 	c.focusSuspicious = focusSuspicious
@@ -697,13 +1069,15 @@ func finalizeHTTPState(w *HTTPRegionWorkspace, out svecHTTPOutcome, meta Observe
 		if stats.GhostBits != 0 {
 			enc |= StateEncodingGhostBits
 		}
-		if stats.HPPMergedGroups > 0 {
+		if hppGroups > 0 {
 			enc |= StateEncodingHPPMerged
 		}
 		if stats.UnfoldedHeaders > 0 || stats.Smuggling != 0 ||
 			stats.Issues&(HTTPChunkFraming|HTTPFramingConflict) != 0 {
 			enc |= StateEncodingUnfoldedFraming
 		}
+	} else if hppGroups > 0 {
+		enc |= StateEncodingHPPMerged
 	}
 	routeKey = c.exactRouteKeyFor(meta, ep)
 	v[DimSVecCtxResolvedConf] = svecCtxResolvedConf(w, out.alert, out.review, out.complete)

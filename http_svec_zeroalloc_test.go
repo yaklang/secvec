@@ -74,7 +74,8 @@ func TestStage2OptimizationZeroAllocHotPaths(t *testing.T) {
 		if _, _, err := d.ObserveResultInto(tc.raw, cfg, nil, warm, HTTPInputComplete, meta); err != nil {
 			t.Fatalf("warm observe case %q: %v", tc.name, err)
 		}
-		if _, err := d.DetectResultInto(tc.raw, cfg, nil, warm, HTTPInputComplete); err != nil {
+		warmRes, err := d.DetectResultInto(tc.raw, cfg, nil, warm, HTTPInputComplete)
+		if err != nil {
 			t.Fatalf("warm detect case %q: %v", tc.name, err)
 		}
 		if _, _, _, err := d.ShadowStateInto(tc.raw, cfg, nil, warm, HTTPShadowOptions{Input: HTTPInputComplete}, meta); err != nil {
@@ -90,8 +91,14 @@ func TestStage2OptimizationZeroAllocHotPaths(t *testing.T) {
 		if gotErr != nil {
 			t.Fatalf("DetectResultInto case %q err=%v", tc.name, gotErr)
 		}
-		if detectAllocs != 0 {
-			t.Fatalf("DetectResultInto case %q allocated %v times/op, want 0", tc.name, detectAllocs)
+		// DetectResultInto allocates one caller-owned Evidence.Field record when
+		// Alert or Review fires; clean cases must stay strictly 0 allocs/op.
+		maxDetectAllocs := 0.0
+		if warmRes.Alert || warmRes.Review {
+			maxDetectAllocs = 1.0
+		}
+		if detectAllocs > maxDetectAllocs {
+			t.Fatalf("DetectResultInto case %q allocated %v times/op, want <= %v (alert=%v review=%v)", tc.name, detectAllocs, maxDetectAllocs, warmRes.Alert, warmRes.Review)
 		}
 		observeAllocs := testing.AllocsPerRun(10, func() {
 			_, _, gotErr = d.ObserveResultInto(tc.raw, cfg, nil, warm, HTTPInputComplete, meta)
@@ -99,8 +106,8 @@ func TestStage2OptimizationZeroAllocHotPaths(t *testing.T) {
 		if gotErr != nil {
 			t.Fatalf("ObserveResultInto case %q err=%v", tc.name, gotErr)
 		}
-		if observeAllocs != 0 {
-			t.Fatalf("ObserveResultInto case %q allocated %v times/op, want 0", tc.name, observeAllocs)
+		if observeAllocs != detectAllocs {
+			t.Fatalf("ObserveResultInto case %q allocated %v times/op, want == detectAllocs (%v)", tc.name, observeAllocs, detectAllocs)
 		}
 		shadowBaseAllocs := testing.AllocsPerRun(10, func() {
 			_, _, gotErr = d.ShadowInto(tc.raw, cfg, nil, warm, HTTPShadowOptions{Input: HTTPInputComplete})

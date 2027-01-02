@@ -4,11 +4,22 @@
 package secvec
 
 import (
-	"bytes"
 	"math"
 	"net/netip"
 	"unsafe"
 )
+
+func svecBytesEqual(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
 
 // ==================== Shared HTTP/Payload collection state ====================
 
@@ -31,8 +42,28 @@ type svecFieldSummary struct {
 	eligible   bool
 	ambient    bool
 	credential bool
+	hasRawMask bool
+	hasVec     bool
 	purityHint float32
+	vecPurity  float32
+	rankHint   float32
 	fieldID    uint32
+	rawMask    [4]uint64
+	vecProse   float32
+	vecLenLog  float32
+	vecEnt     float32
+	vecEntJump float32
+	vecSym     float32
+	vecQuote   float32
+	vecBracket float32
+	vecNestEnc float32
+	vecURLEnc  float32
+	vecUniEsc  float32
+	vecPacker  float32
+	vecMaxAtk  float32
+	vecGenre   [4]float32
+	vecTrans   [8]float32
+	vecSketch  [12]float32
 	raw        []byte
 }
 
@@ -199,10 +230,15 @@ type svecRequestState struct {
 	omittedParams   int
 	focusSuspicious bool
 
-	pathDynInt   bool
-	pathDynUUID  bool
-	pathDynHex   bool
-	pathLeafKind svecPathKind
+	pathDynInt     bool
+	pathDynUUID    bool
+	pathDynHex     bool
+	hasDynPath     bool
+	pathLeafKind   svecPathKind
+	pathMaskLo     uint64
+	lastDynPathSeg []byte
+	lastDynPathIdx int
+	s4GenreMax     [4]float32
 
 	hasPrimaryIntID    bool
 	primaryIntID       int64
@@ -219,6 +255,7 @@ type svecRequestState struct {
 	bizContentField bool
 
 	endpointParamCount int
+	payloadBytes       int
 }
 
 // svecCollector is an inline value-type side-car on the HTTP workspace and
@@ -304,6 +341,7 @@ func (c *svecCollector) releaseRaw() {
 	if c == nil {
 		return
 	}
+	c.lastDynPathSeg = nil
 	for i := range c.fields {
 		c.fields[i].raw = nil
 	}
@@ -527,7 +565,7 @@ func (c *svecCollector) addHeader(kLow, value []byte) {
 	c.addHeaderKey(0, kLow, value)
 }
 
-func (c *svecCollector) applyProxyHeader(kLow, value []byte) {
+func (c *svecCollector) applyProxyHeaderPrio(proxyPrio uint8, kLow, value []byte) {
 	c.proxyHeaders++
 	hops := 1
 	for _, b := range value {
@@ -536,9 +574,33 @@ func (c *svecCollector) applyProxyHeader(kLow, value []byte) {
 		}
 	}
 	c.xffHops += hops
-	if c.trustProxyHeaders {
-		c.observeProxyClientAddr(kLow, value)
+	if !c.trustProxyHeaders {
+		return
 	}
+	if proxyPrio == 0 {
+		c.observeProxyClientAddr(kLow, value)
+		return
+	}
+	var prio uint8
+	var tok []byte
+	if proxyPrio == 6 {
+		prio, tok = 1, svecForwardedForToken(value)
+	} else {
+		prio, tok = proxyPrio, svecFirstCommaToken(value)
+	}
+	if prio < c.proxyClientAddrPrio || (prio == c.proxyClientAddrPrio && c.proxyClientAddr.IsValid()) {
+		return
+	}
+	addr, ok := svecParseAddrToken(tok)
+	if !ok {
+		return
+	}
+	c.proxyClientAddr = addr
+	c.proxyClientAddrPrio = prio
+}
+
+func (c *svecCollector) applyProxyHeader(kLow, value []byte) {
+	c.applyProxyHeaderPrio(0, kLow, value)
 }
 
 func (c *svecCollector) dispatchHeaderRole(role uint8, isMethodOverride, isAuthHeader bool, value []byte) {
@@ -583,7 +645,7 @@ func (c *svecCollector) addHeaderKey(keyID uint16, kLow, value []byte) {
 	if keyID > 0 && int(keyID) < len(c.lex.compiledHeaders) {
 		meta := &c.lex.compiledHeaders[keyID]
 		if meta.isProxy {
-			c.applyProxyHeader(kLow, value)
+			c.applyProxyHeaderPrio(meta.proxyPrio, kLow, value)
 		}
 		if meta.isInfraTrace {
 			return
@@ -630,7 +692,7 @@ func (c *svecCollector) uaScoreCached(value []byte) (bool, float32, uint8) {
 	if c.cache != nil && len(value) > 0 && len(value) <= 160 {
 		h := svecHashUpdate(svecSketchSeed, value)
 		slot := &c.cache.ua[h&3]
-		if slot.hash == h && int(slot.uaLen) == len(value) && bytes.Equal(slot.raw[:len(value)], value) {
+		if slot.hash == h && int(slot.uaLen) == len(value) && svecBytesEqual(slot.raw[:len(value)], value) {
 			return slot.browser, slot.auto, slot.coreID
 		}
 		browser, auto, core := c.lex.UAScore(value)
@@ -752,8 +814,48 @@ func (c *svecCollector) captureTrustedSession(cred []byte, prio uint8, presence 
 	c.hasSession = true
 }
 
+func (c *svecCollector) observeCookiePair(name, val []byte) {
+	if c == nil {
+		return
+	}
+	if c.lex == nil {
+		c.lex = DefaultStateExtractLexicon()
+	}
+	name = trimASCIISpaceBytes(name)
+	val = trimASCIISpaceBytes(val)
+	c.cookieCount++
+	if len(name) == 0 || len(val) == 0 {
+		return
+	}
+	if c.lex.IsNonSessionCookie(name) {
+		return
+	}
+	if c.lex.IsSessionCookie(name) {
+		if !c.lex.IsGarbageCredential(val) && len(val) >= 10 {
+			if q, ok := svecTokenQualityMin(val, .45); ok {
+				c.captureSessionCredentialWithQuality(val, 2, .60, q)
+			}
+		}
+		if c.hasSession {
+			c.hasCookieValue = true
+		}
+		return
+	}
+	// Unknown custom cookie names require a long high-quality token.
+	if !c.lex.IsGarbageCredential(val) && len(val) >= 16 {
+		if q, ok := svecTokenQualityMin(val, .68); ok {
+			c.captureSessionCredentialWithQuality(val, 1, .60, q)
+		}
+	}
+	if c.hasSession {
+		c.hasCookieValue = true
+	}
+}
+
 func (c *svecCollector) captureCookieHeader(value []byte) {
-	any := false
+	if len(value) == 0 {
+		return
+	}
 	rest := value
 	for len(rest) > 0 {
 		for len(rest) > 0 && (rest[0] == ' ' || rest[0] == '\t' || rest[0] == ';') {
@@ -781,33 +883,7 @@ func (c *svecCollector) captureCookieHeader(value []byte) {
 		if eq <= 0 {
 			continue
 		}
-		any = true
-		c.cookieCount++
-		name := trimASCIISpaceBytes(pair[:eq])
-		val := trimASCIISpaceBytes(pair[eq+1:])
-		if len(name) == 0 || len(val) == 0 {
-			continue
-		}
-		if c.lex.IsNonSessionCookie(name) {
-			continue
-		}
-		if c.lex.IsSessionCookie(name) {
-			if !c.lex.IsGarbageCredential(val) && len(val) >= 10 {
-				if q, ok := svecTokenQualityMin(val, .45); ok {
-					c.captureSessionCredentialWithQuality(val, 2, .60, q)
-				}
-			}
-			continue
-		}
-		// Unknown custom cookie names require a long high-quality token.
-		if !c.lex.IsGarbageCredential(val) && len(val) >= 16 {
-			if q, ok := svecTokenQualityMin(val, .68); ok {
-				c.captureSessionCredentialWithQuality(val, 1, .60, q)
-			}
-		}
-	}
-	if any && c.hasSession {
-		c.hasCookieValue = true
+		c.observeCookiePair(pair[:eq], pair[eq+1:])
 	}
 }
 
@@ -1142,7 +1218,7 @@ func (c *svecCollector) routeCacheFor(ep []byte) *svecRouteCacheEntry {
 	}
 	slot := &c.cache.route[epHash&63]
 	n := len(ep)
-	if slot.epHash == epHash && int(slot.epLen) == n && bytes.Equal(slot.ep[:n], ep) {
+	if slot.epHash == epHash && int(slot.epLen) == n && svecBytesEqual(slot.ep[:n], ep) {
 		return slot
 	}
 	*slot = svecRouteCacheEntry{epHash: epHash, epLen: uint8(n)}
@@ -1250,7 +1326,28 @@ func svecLocRoleByIndex(idx uint8) float32 {
 	}
 }
 
+func (c *svecCollector) addIneligibleSlot(index int) {
+	if c == nil {
+		return
+	}
+	f := svecFieldSummary{index: index, slotIdx: index, eligible: false}
+	if index == len(c.fields) {
+		c.fields = append(c.fields, f)
+	} else if index < len(c.fields) {
+		c.fields[index] = f
+	} else {
+		for len(c.fields) < index {
+			c.fields = append(c.fields, svecFieldSummary{})
+		}
+		c.fields = append(c.fields, f)
+	}
+}
+
 func (c *svecCollector) addParam(index int, loc ParamLocation, name string, raw []byte, container uint8, depth int, hppJoined bool) {
+	c.addParamWithFacts(index, loc, name, raw, container, depth, hppJoined, nil, nil, false)
+}
+
+func (c *svecCollector) addParamWithFacts(index int, loc ParamLocation, name string, raw []byte, container uint8, depth int, hppJoined bool, rawMask *[4]uint64, vec *PVec2x, fullSignal bool) {
 	if c == nil {
 		return
 	}
@@ -1260,6 +1357,9 @@ func (c *svecCollector) addParam(index int, loc ParamLocation, name string, raw 
 	locIdx := svecLocIndex(loc)
 	dataPlane := loc == LocPath || loc == LocQuery || loc == LocBody
 	entry := c.paramCacheEntry(locIdx, loc, name)
+	if !(loc == LocHeader && svecLowerStringEqual(name, "host")) {
+		c.payloadBytes += len(raw)
+	}
 	if dataPlane && !hppJoined {
 		c.endpointParamCount++
 		var proj svecProjSlot
@@ -1299,6 +1399,47 @@ func (c *svecCollector) addParam(index int, loc ParamLocation, name string, raw 
 		authField = c.lex.IsAuthField(name)
 		contentField = c.lex.IsContentField(name)
 	}
+	const (
+		svecDigitMask0      = uint64(0x3ff) << '0'
+		svecHexMask0        = svecDigitMask0
+		svecHexMask1        = (uint64(0x3f) << ('A' - 64)) | (uint64(0x3f) << ('a' - 64))
+		svecUUIDMask0       = svecHexMask0 | (uint64(1) << '-')
+		svecAlphaIdentMask0 = svecDigitMask0 | (uint64(1) << '-') | (uint64(1) << '.')
+		svecAlphaIdentMask1 = (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)) | (uint64(1) << ('_' - 64))
+	)
+	var purity, vecPurity float32
+	if vec != nil {
+		vecPurity = svecClamp01f(max(vec[DimNumericPurity], max(vec[DimAlphaIdentPurity], vec[DimHashLike])))
+	}
+	if rawMask != nil && len(raw) > 0 && (rawMask[2]|rawMask[3]) == 0 {
+		c0 := raw[0]
+		switch {
+		case rawMask[0]&^svecDigitMask0 == 0 && rawMask[1] == 0:
+			if len(raw) <= 32 {
+				purity = 1
+			} else {
+				purity = .90
+			}
+		case ((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_') &&
+			rawMask[0]&^svecAlphaIdentMask0 == 0 && rawMask[1]&^svecAlphaIdentMask1 == 0:
+			if len(raw) <= 32 {
+				purity = 1
+			} else {
+				purity = .78
+			}
+		case len(raw) >= 16 && len(raw) <= 128 &&
+			rawMask[0]&^svecHexMask0 == 0 && rawMask[1]&^svecHexMask1 == 0:
+			if len(raw) <= 32 {
+				purity = 1
+			} else {
+				purity = .85
+			}
+		default:
+			purity = svecFastPurityHint(raw)
+		}
+	} else {
+		purity = svecFastPurityHint(raw)
+	}
 	f := svecFieldSummary{
 		index:      index,
 		slotIdx:    index,
@@ -1308,9 +1449,43 @@ func (c *svecCollector) addParam(index int, loc ParamLocation, name string, raw 
 		eligible:   true,
 		ambient:    ambient,
 		credential: credential,
-		purityHint: svecFastPurityHint(raw),
+		purityHint: purity,
+		vecPurity:  vecPurity,
 		fieldID:    fieldID,
 		raw:        raw,
+	}
+	if vec != nil {
+		f.hasVec = true
+		f.vecProse = svecClamp01f(vec[DimNaturalTextLike])
+		f.vecLenLog = svecClamp01f(vec[DimPayloadLenLog])
+		f.vecEnt = svecClamp01f(vec[DimShannonEntropy])
+		f.vecEntJump = svecClamp01f(vec[DimEntropyJump])
+		f.vecSym = svecClamp01f(vec[DimSymbolDensity])
+		f.vecQuote = svecClamp01f(vec[DimQuoteImbalance])
+		f.vecBracket = svecClamp01f(vec[DimBracketNesting])
+		f.vecNestEnc = svecClamp01f(vec[DimNestedEncodeDepth])
+		f.vecURLEnc = svecClamp01f(vec[DimURLEncodeDensity])
+		f.vecUniEsc = svecClamp01f(vec[DimEvasionUnicodeSplit])
+		f.vecPacker = svecClamp01f(vec[Dim2xEvasionPackerObfusc])
+		f.vecMaxAtk = svecClamp01f(maxParamSlotAttack(vec))
+		f.vecGenre[0] = svecClamp01f(vec[Dim2xSuppressProse])
+		f.vecGenre[1] = svecClamp01f(max(vec[Dim2xSuppressSourceCode], vec[Dim2xSuppressMinifiedJS]))
+		f.vecGenre[2] = svecClamp01f(vec[Dim2xSuppressArticleHTML])
+		f.vecGenre[3] = svecClamp01f(max(vec[Dim2xSuppressCleanStruct], max(vec[Dim2xSuppressSafeURI], vec[DimBenignConfigSysSignal])))
+		if loc != LocPath {
+			for gi := 0; gi < 3; gi++ {
+				if f.vecGenre[gi] > c.s4GenreMax[gi] {
+					c.s4GenreMax[gi] = f.vecGenre[gi]
+				}
+			}
+		}
+		copy(f.vecTrans[:], vec[TransitionDimStart:TransitionDimStart+8])
+		copy(f.vecSketch[:], vec[SketchDimStart:SketchDimStart+12])
+		f.rankHint = httpRegionScore(vec, f.vecMaxAtk)
+	}
+	if rawMask != nil {
+		f.hasRawMask = true
+		f.rawMask = *rawMask
 	}
 	if index == len(c.fields) {
 		c.fields = append(c.fields, f)
@@ -1334,14 +1509,29 @@ func (c *svecCollector) addParam(index int, loc ParamLocation, name string, raw 
 	}
 	if dataPlane && !hppJoined && (loc == LocQuery || loc == LocBody) {
 		if primaryPrio != 0 {
-			if v, ok := svecParseInt64Digits(raw); ok {
-				c.capturePrimaryIntID(v, primaryPrio, false, true, false)
+			digitsPossible := rawMask == nil || (rawMask[0]&^svecDigitMask0 == 0 && (rawMask[1]|rawMask[2]|rawMask[3]) == 0)
+			if digitsPossible {
+				if v, ok := svecParseInt64Digits(raw); ok {
+					c.capturePrimaryIntID(v, primaryPrio, false, true, false)
+				}
 			}
 		}
 	}
 	if dataPlane {
-		if !hppJoined && (svecUUIDLike(raw) || len(raw) >= 16 && len(raw) <= 64 && svecIsHexBytes(raw)) {
-			c.paramOpaque = true
+		if !hppJoined && !c.paramOpaque {
+			if len(raw) == 36 {
+				if rawMask == nil || (rawMask[0]&^svecUUIDMask0 == 0 && rawMask[1]&^svecHexMask1 == 0 && (rawMask[2]|rawMask[3]) == 0) {
+					if svecUUIDLike(raw) {
+						c.paramOpaque = true
+					}
+				}
+			} else if len(raw) >= 16 && len(raw) <= 64 {
+				if rawMask == nil || (rawMask[0]&^svecHexMask0 == 0 && rawMask[1]&^svecHexMask1 == 0 && (rawMask[2]|rawMask[3]) == 0) {
+					if svecIsHexBytes(raw) {
+						c.paramOpaque = true
+					}
+				}
+			}
 		}
 		if !c.bizAuthField && authField {
 			c.bizAuthField = true
@@ -1424,10 +1614,10 @@ func svecBizAuthSensitiveEntry(lex *StateExtractLexicon, ep []byte, entry *svecR
 }
 
 func svecBizContentIO(lex *StateExtractLexicon, ep []byte, containerMax float32, fieldFlag bool, stats *HTTPScanStats) float32 {
-	return svecBizContentIOEntry(lex, ep, nil, containerMax, fieldFlag, stats)
+	return svecBizContentIOEntry(lex, ep, nil, containerMax, fieldFlag, stats, 0)
 }
 
-func svecBizContentIOEntry(lex *StateExtractLexicon, ep []byte, entry *svecRouteCacheEntry, containerMax float32, fieldFlag bool, stats *HTTPScanStats) float32 {
+func svecBizContentIOEntry(lex *StateExtractLexicon, ep []byte, entry *svecRouteCacheEntry, containerMax float32, fieldFlag bool, stats *HTTPScanStats, collectorPayloadBytes int) float32 {
 	if lex == nil {
 		lex = DefaultStateExtractLexicon()
 	}
@@ -1445,8 +1635,12 @@ func svecBizContentIOEntry(lex *StateExtractLexicon, ep []byte, entry *svecRoute
 		score = peak
 	}
 	if stats != nil {
+		payloadBytes := collectorPayloadBytes
 		if stats.ProtocolBytes > 0 {
-			score = max(score, svecClamp01(math.Log1p(float64(stats.PayloadBytes))/math.Log1p(65536))*.45)
+			payloadBytes = stats.PayloadBytes
+		}
+		if payloadBytes > 0 {
+			score = max(score, svecClamp01(math.Log1p(float64(payloadBytes))/math.Log1p(65536))*.45)
 		}
 		if stats.SerializedContent != 0 || stats.ProtobufPart || stats.MediaBytes > 0 {
 			score = max(score, .85)

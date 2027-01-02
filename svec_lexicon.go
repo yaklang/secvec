@@ -6,6 +6,8 @@ package secvec
 import (
 	"sync/atomic"
 	"unsafe"
+
+	"github.com/yaklang/secvec/plans"
 )
 
 func lexFoldByte(c byte) byte {
@@ -500,9 +502,29 @@ type svecCompiledHeaderKey struct {
 	isMethodOverride bool
 	isAuthHeader     bool
 	role             uint8
+	proxyPrio        uint8
 	hdrProj          svecProjSlot
 	biPrevProj       svecProjSlot
 	biCurProj        svecProjSlot
+}
+
+func svecProxyAddrPrioOf(kLow []byte) uint8 {
+	switch {
+	case asciiEqualFoldLowerBytes(kLow, "cf-connecting-ip"):
+		return 5
+	case asciiEqualFoldLowerBytes(kLow, "true-client-ip"):
+		return 4
+	case asciiEqualFoldLowerBytes(kLow, "x-real-ip"):
+		return 3
+	case asciiEqualFoldLowerBytes(kLow, "x-client-ip"):
+		return 2
+	case asciiEqualFoldLowerBytes(kLow, "x-forwarded-for"):
+		return 1
+	case asciiEqualFoldLowerBytes(kLow, "forwarded"):
+		return 6
+	default:
+		return 0
+	}
 }
 
 func svecHeaderRoleOf(kLow []byte) uint8 {
@@ -674,15 +696,21 @@ func NewStateExtractLexicon(opts StateLexiconOptions) *StateExtractLexicon {
 		entityIDExtras:           extraEntity,
 	}
 	lex.id = svecLexiconIDSeq.Add(1)
-	lex.compiledHeaders = make([]svecCompiledHeaderKey, len(requestHeaderKeys))
-	for id := 1; id < len(requestHeaderKeys); id++ {
-		k := requestHeaderKeys[id]
+	hp := plans.RequestHeaderPlan()
+	nHdr := 1
+	for hp != nil && hp.Name(uint16(nHdr)) != "" {
+		nHdr++
+	}
+	lex.compiledHeaders = make([]svecCompiledHeaderKey, nHdr)
+	for id := 1; id < nHdr; id++ {
+		k := []byte(hp.Name(uint16(id)))
 		var meta svecCompiledHeaderKey
 		meta.isProxy = lex.IsProxyHeader(k)
 		meta.isInfraTrace = lex.IsInfraTraceHeader(k)
 		meta.isMethodOverride = lex.IsMethodOverrideHeader(k)
 		meta.isAuthHeader = lex.IsAuthHeader(k)
 		meta.role = svecHeaderRoleOf(k)
+		meta.proxyPrio = svecProxyAddrPrioOf(k)
 		meta.hdrProj = makeSVecProjSlot(svecDomainClientHeader, k)
 		meta.biPrevProj = makeSVecProjSlot(svecDomainClientBigram, k[:min(len(k), 48)])
 		meta.biCurProj = makeSVecProjSlot(svecDomainClientBigram^0x94d049bb133111eb, k)

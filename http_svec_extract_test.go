@@ -19,6 +19,21 @@ import (
 	"testing"
 )
 
+func screenWorker(t *testing.T) (*HTTPFilter, HTTPMultiConfig, *HTTPRegionWorkspace) {
+	t.Helper()
+	f, err := DefaultHTTPFilter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := new(HTTPRegionWorkspace)
+	t.Cleanup(func() { w.Close() })
+	return f, cfg, w
+}
+
 func svecTestMeta() ObserveMeta {
 	var salt [32]byte
 	for i := range salt {
@@ -408,7 +423,7 @@ func TestStateClusterHTTPBlindInjection(t *testing.T) {
 	_, cfg, w := screenWorker(t)
 	meta := svecTestMeta()
 	sc := NewStateClusterer(DefaultStateClusterConfig())
-	vals := []string{"100", "100'", "100''", "100' AND 1=1", "100' AND 1=2", "100'"}
+	vals := []string{"100", "100'", "100''", "100'%20AND%201=1--", "100'%20AND%201=2--", "100'"}
 	for i, q := range vals {
 		raw := []byte("GET /search?q=" + q + " HTTP/1.1\r\nHost: app.invalid\r\n\r\n")
 		_, obs, err := d.ObserveResultInto(raw, cfg, nil, w, HTTPInputComplete, meta)

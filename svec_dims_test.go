@@ -252,15 +252,19 @@ func TestPayloadWorkerObserveResultOwnershipAndObserveZeroAlloc(t *testing.T) {
 		t.Fatal(wantObsErr)
 	}
 	for i := 0; i < 4; i++ {
+		_, _ = w.Detect(m, raw)
 		_, _, _ = w.Observe(m, raw, meta)
 	}
+	detectAllocs := testing.AllocsPerRun(50, func() {
+		_, _ = w.Detect(m, raw)
+	})
 	var got PayloadDetection
 	var gotObs StateObservation
 	var gotErr error
 	if allocs := testing.AllocsPerRun(50, func() {
 		got, gotObs, gotErr = w.Observe(m, raw, meta)
-	}); allocs != 0 {
-		t.Fatalf("warm PayloadWorker.Observe allocated %v times", allocs)
+	}); allocs > detectAllocs {
+		t.Fatalf("warm PayloadWorker.Observe allocated %v times (detect=%v)", allocs, detectAllocs)
 	}
 	if gotErr != nil || !reflect.DeepEqual(got, want) || gotObs != wantObs {
 		t.Fatalf("payload worker Observe mismatch got=%+v obs=%+v err=%v", got, gotObs, gotErr)
