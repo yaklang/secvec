@@ -68,6 +68,75 @@ func isBinaryNonASCIIHead(trim *ragel.TrackTrimStats) bool {
 	return fb&0x0f == 8 && fb >= 0x28 && fb <= 0x78
 }
 
+// singleLayerPercentPossible proves in O(1) whether spellingPercent (pure %XX
+// decode of TrackRaw) can satisfy vecplan.ContainerFacts.PercentEncoded when
+// TrackDecoded already performed the exact single-layer %XX decode (modulo ASCII
+// case folding).
+func singleLayerPercentPossible(rawMask, normMask *[4]uint64, rawTrim, normTrim *ragel.TrackTrimStats, normLen int, urlDecUpper, rawEncLead bool) bool {
+	if rawEncLead {
+		return true
+	}
+	// 1. binarySpelling(spellingPercent): requires offset-0 header match.
+	if normTrim.LeadWS == 0 {
+		fb := normTrim.FirstByte
+		switch fb {
+		case 0xac, 0x80, 0x04, 0x00, 0xff, 0x1f:
+			return true
+		case 'c', 'i':
+			if normMask[0]&((1<<0)|(1<<1)|(1<<2)|(1<<'\n')) != 0 {
+				return true
+			}
+		case '(':
+			// '(' (0x28) can lead either formLines (\n) or zlib (lo&32==0).
+			if normMask[0]&((1<<'\n')|0xffffffff) != 0 || normMask[1]&0xffffffff != 0 || rawMask[1]&0xffffffff != 0 ||
+				normMask[2]&0xffffffff != 0 || normMask[3]&0xffffffff != 0 || urlDecUpper {
+				return true
+			}
+		case 'h':
+			// 'H' (0x48): Hessian H\x01/H\x02 or zlib lo in {0x0d,'K',0x89,0xc7}.
+			// 'h' (0x68): zlib lo in {0x05,'C',0x81,0xde}.
+			const hCtrl = (1 << 1) | (1 << 2) | (1 << 5) | (1 << 13)
+			if normMask[0]&hCtrl != 0 || (normMask[2]|normMask[3]) != 0 || urlDecUpper ||
+				rawMask[1]&((1<<('C'-64))|(1<<('K'-64))) != 0 {
+				return true
+			}
+		case 'm':
+			if maskHas(normMask, 't') && (urlDecUpper || maskHas(rawMask, 'M')) {
+				return true
+			}
+		default:
+			// Remaining zlib headers: 0x38 ('8'), 0x58 ('X'->'x'), 0x78 ('x').
+			// Every valid zlib second byte has bit 5 (0x20) cleared.
+			if fb&0x0f == 8 && fb >= 0x28 && fb <= 0x78 {
+				if normMask[0]&0xffffffff != 0 || normMask[1]&0xffffffff != 0 || rawMask[1]&0xffffffff != 0 ||
+					normMask[2]&0xffffffff != 0 || normMask[3]&0xffffffff != 0 || urlDecUpper {
+					return true
+				}
+			}
+		}
+	}
+	// 2. Embedded percent-encoded Java ObjectInputStream with '='.
+	if normLen >= 7 && maskHas(normMask, 0xac) && maskHas(normMask, 0xed) &&
+		maskHas(normMask, 0) && maskHas(normMask, 5) && maskHas(normMask, '=') {
+		return true
+	}
+	// 3. encodedSpan(spellingPercent): requires >=12 decoded bytes and a case-sensitive
+	// Base64 transport prefix from fieldplan.EncodedPrefixes()/EncodedRanges().
+	if normLen >= 12 {
+		var pctMask [4]uint64
+		pctMask[0] = normMask[0]
+		pctMask[1] = (normMask[1] &^ 0x07fffffe) | (rawMask[1] & 0x07fffffe)
+		if urlDecUpper {
+			pctMask[1] |= (normMask[1] >> 32) & 0x07fffffe
+		}
+		if p, _ := possibleEncodedPrefixMask(pctMask); p != 0 {
+			return true
+		}
+	}
+	_ = rawTrim
+	return false
+}
+
 func (t witnessTerms) refinePlan(plan classicalPlan, trim *ragel.TrackTrimStats, m *[4]uint64, hex bool, urlEncBytes int, act ragel.ActionFacts, tr ragel.TrackKind, flags *payloadFlagIDs) classicalPlan {
 	if plan&checkAuthority != 0 && (!t.possible(projectionScheme) || (!act.Flag(tr, flags.authRiskLead) && !t.possible(projectionAuthHost))) {
 		plan &^= checkAuthority
@@ -109,7 +178,7 @@ func (t witnessTerms) refinePlan(plan classicalPlan, trim *ragel.TrackTrimStats,
 			(maskHas(m, 'c') || maskHas(m, 'C') || maskHas(m, 'i')) &&
 			(t.possible(projectionEscQuote) || trim.FirstByte == 'c' || trim.FirstByte == 'C' || trim.FirstByte == 'i' || trim.FirstByte == '(' || trim.FirstByte == '"' || trim.FirstByte == '\'')
 		quoteExtra := t.possible(projectionEscQuote) &&
-			(streamMarkerPossible(*m) ||
+			((streamMarkerPossible(*m) && t.possible(projectionEscTab)) ||
 				(maskHas(m, 0x8c) && (maskHas(m, 0x93) || maskHas(m, 0xc2))) ||
 				(trim.LeadWS == 0 && (act.Flag(tr, flags.binHeadLead) ||
 					(trim.FirstByte == 'H' && t.possible(projectionEscCR)) ||
@@ -198,6 +267,14 @@ func (t witnessTerms) classicalPlan(n int, trim *ragel.TrackTrimStats, m *[4]uin
 func (t witnessTerms) vectorWitness(n int, trim *ragel.TrackTrimStats, m *[4]uint64, urlEncBytes int, act ragel.ActionFacts, tr ragel.TrackKind, flags *payloadFlagIDs, a ragel.FlowActions, w *segmentWitness) bool {
 	absent := classicalExclusions(act, tr, flags)
 	need, plan, special := t.classicalPlan(n, trim, m, absent, urlEncBytes, act, tr, flags)
+	if tr == ragel.TrackRaw && plan&checkPercentEncoded != 0 {
+		if stPtr, okSt := a.StatisticsPtr(); okSt && stPtr.HasDecoded && stPtr.SingleLayerURL && !stPtr.QueryPlusDecoded {
+			if !singleLayerPercentPossible(m, &stPtr.NormByteMask, trim, &stPtr.NormTrim, stPtr.NormLen, stPtr.URLDecodedUpper, act.Flag(tr, flags.encodedLead)) {
+				plan &^= checkPercentEncoded
+				need = special || plan != 0 || mayHaveRuntimeFactory(*m, n) && t.possible(projectionRuntime)
+			}
+		}
+	}
 	if !need {
 		return false
 	}

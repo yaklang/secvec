@@ -30,31 +30,141 @@ func registerRegionEOFGuards(b *ragel.Builder, s *embedRulesSpec) {
 		HasRequireReg: true,
 		OrAccessed:    true,
 	})
+	eofMask := func(bs ...byte) [4]uint64 {
+		var m [4]uint64
+		for _, c := range bs {
+			m[c>>6] |= uint64(1) << (c & 63)
+		}
+		return m
+	}
+	eofASCII := func(bs ...byte) [2]uint64 {
+		var m [2]uint64
+		for _, c := range bs {
+			m[c>>6] |= uint64(1) << (c & 63)
+		}
+		return m
+	}
+	orMask := func(a, b [4]uint64) [4]uint64 {
+		return [4]uint64{a[0] | b[0], a[1] | b[1], a[2] | b[2], a[3] | b[3]}
+	}
+	var (
+		eofDigits     = [4]uint64{uint64(0x3ff) << '0', 0, 0, 0}
+		eofASCIIAlpha = [4]uint64{0, (uint64(0x3ffffff) << ('A' - 64)) | (uint64(0x3ffffff) << ('a' - 64)), 0, 0}
+		eofCtrl0      = [4]uint64{(uint64(1) << 33) - 1, 0, 0, 0} // 0x00..0x20 (<= ' ')
+		eofHigh       = [4]uint64{0, 0, ^uint64(0), ^uint64(0)}
+		eofNumInit    = eofMask('A', 'a', 'O', 'o', 'D', 'd', 'G', 'g', 'X', 'x')
+		eofNumGap     = eofMask(' ', '\t', '\f', '\v')
+		eofSQLGap     = eofMask(' ', '\t', '\v', '\f', '\r', '\n')
+		eofSQLInit    = eofMask('A', 'a', 'O', 'o', 'X', 'x', 'G', 'g', 'S', 's', 'L', 'l', 'U', 'u')
+		eofSQLQuote   = eofMask('\'', '"')
+		eofSQLStop    = eofMask('#', '-')
+		eofSQLCmp     = eofMask('=', '<', '>')
+	)
 	const docCandM0 = (1 << ' ') | (1 << '\t') | (1 << '\n') | (1 << '\r') | (1 << '\v') | (1 << '\f') |
 		(1 << '\'') | (1 << '"') | (1 << '#') | (1 << '$') | (1 << '%') | (1 << '&') | (1 << '(') |
 		(1 << '*') | (1 << '/') | (1 << ':') | (1 << '<') | (1 << '=') | (1 << '>') | (1 << '!')
 	const docCandM1 = (1 << ('@' - 64)) | (1 << ('{' - 64)) | (1 << ('^' - 64)) | (1 << ('`' - 64))
 	b.SetSubMachineEOFGuard(s.subs.regexDef, ragel.SubEOFGuard{
-		RequireByteMask: maskRegexRuleCand,
-		HasByteMask:     true,
-		RequireMinLen:   4,
-		SkipTracks:      1 << ragel.TrackBase64,
+		RequireByteMask:   maskRegexRuleCand,
+		HasByteMask:       true,
+		RejectByteMask:    [4]uint64{1, 0, 0, 0},
+		HasRejectByteMask: true,
+		RequireMinLen:     4,
+		SkipTracks:        1 << ragel.TrackBase64,
+		OrFlags:           b.AnchorFlagIDs(documentAnchors, uint64(docDelimited|docRule|docAction|docBlock|docKey)),
+		Clauses: []ragel.SubEOFClause{
+			{ReqAllASCII: eofASCII('\\')},
+			{ReqAllASCII: eofASCII('(', '?')},
+			{FirstByteMask: eofMask('^'), LastByteMask: eofMask('$')},
+			{ReqAllASCII: eofASCII('['), ReqAny: [3][4]uint64{classSyntax}},
+			{FirstByteMask: eofMask('/'), ReqAny: [3][4]uint64{slashSyntax}},
+			{FirstByteMask: eofMask('#', '-'), ReqAllASCII: eofASCII(':', '/')},
+			{FirstByteMask: eofMask('#', '-'), ReqAllASCII: eofASCII(':', '^', '$')},
+		},
 	})
 	b.SetSubMachineEOFGuard(s.subs.configLog, ragel.SubEOFGuard{
-		RequireByteMask: maskCfgLogCand,
-		HasByteMask:     true,
-		RequireMinLen:   24,
-		SkipTracks:      1 << ragel.TrackBase64,
+		RequireByteMask:   maskCfgLogCand,
+		HasByteMask:       true,
+		RejectByteMask:    [4]uint64{1, uint64(1) << ('`' - 64), 0, 0},
+		HasRejectByteMask: true,
+		RejectFirstByte:   '<',
+		RequireMinLen:     24,
+		SkipTracks:        1 << ragel.TrackBase64,
+		OrMinWSRun:        configPendingSpace + 1,
+		OrMinLen:          configLogByteLimit + configPendingSpace + 1,
+		OrFlags:           b.AnchorFlagIDs(documentAnchors, uint64(docTime|docLevel)),
+		Clauses: []ragel.SubEOFClause{
+			{ReqAllASCII: eofASCII('\n')},
+			{MaxLen: configJSONByteLimit, ReqAllASCII: eofASCII('\\')},
+			{AllowAllWS: true},
+			{FirstByteMask: eofMask('[')},
+			{ReqAllASCII: eofASCII('[', ' ', '-', '/', '"')},
+			{
+				FirstByteMask: eofMask('1', '2'),
+				ReqAllASCII:   eofASCII('-', ':'),
+				ReqAny:        [3][4]uint64{eofMask(' ', '=', '[')},
+				PosChecks:     [4]ragel.SubEOFPosCheck{{4, '-'}, {7, '-'}, {13, ':'}, {16, ':'}},
+				NumPosChecks:  4,
+			},
+			{
+				ReqAllASCII:  eofASCII(' ', ':'),
+				PosChecks:    [4]ragel.SubEOFPosCheck{{3, ' '}, {6, ' '}, {9, ':'}, {12, ':'}},
+				NumPosChecks: 4,
+			},
+		},
 	})
 	b.SetSubMachineEOFGuard(s.subs.docCtx, ragel.SubEOFGuard{
-		RequireByteMask:      [4]uint64{docCandM0, docCandM1, ^uint64(0), ^uint64(0)},
-		HasByteMask:          true,
-		AllowOnDecodedEscape: true,
-		AllowWrapByte:        '_',
-		AllowWrapMinLen:      9,
-		RequireMinLen:        3,
-		SkipTracks:           1 << ragel.TrackBase64,
-		OrAccessed:           true,
+		RequireByteMask:       [4]uint64{docCandM0, docCandM1, ^uint64(0), ^uint64(0)},
+		HasByteMask:           true,
+		AllowOnDecodedEscape:  true,
+		AllowOnDecodedComment: true,
+		AllowWrapByte:         '_',
+		AllowWrapMinLen:       9,
+		RequireMinLen:         3,
+		SkipTracks:            1 << ragel.TrackBase64,
+		OrAccessed:            true,
+		OrActiveChain:         true,
+		OrFlags:               []ragel.FlagID{s.flags.hasDotDotSlash, s.flags.annotatedLiterals},
+		Clauses: []ragel.SubEOFClause{
+			// 1. Header transition
+			{MinLen: 5, MaxLen: 512, ReqAny: [3][4]uint64{eofMask('\n', '\r', '\v', '\f', 0xc2, 0xe2), eofMask(':', 'H', 'h')}},
+			// 2. Assembly
+			{MinLen: 5, MaxLen: 512, ReqAny: [3][4]uint64{eofMask('`', '^')}},
+			{MinLen: 5, MaxLen: 512, ReqAny: [3][4]uint64{eofMask('%', '!'), eofMask('&', '(')}},
+			{MinLen: 5, MaxLen: 512, ReqAllASCII: eofASCII('$', ':', '{', '}')},
+			// 3. Numeric view (3a covered by AllowOnDecodedEscape)
+			{MinLen: 7, MaxLen: maxNumericView, RequireNoLeadWS: true, FirstByteMask: orMask(eofDigits, eofMask(0xef)), ReqAny: [3][4]uint64{eofMask(0xa0, 0xe3, 0xef)}},
+			// 4. Numeric text
+			{MinLen: 6, ReqAllASCII: eofASCII('='), ReqAny: [3][4]uint64{eofDigits, eofNumInit, eofNumGap}},
+			{MinLen: 6, MaxLen: maxNumericView, ReqAllASCII: eofASCII('=', '/', '*'), ReqAny: [3][4]uint64{eofDigits, eofNumInit}},
+			{MinLen: 6, FirstByteMask: orMask(eofDigits, eofCtrl0), ReqAny: [3][4]uint64{eofNumInit, eofNumGap}},
+			{MinLen: 6, RequireLeadWS: true, ReqAny: [3][4]uint64{eofDigits, eofNumInit, eofNumGap}},
+			{MinLen: 6, MaxLen: maxNumericView, FirstByteMask: orMask(eofDigits, eofCtrl0), ReqAllASCII: eofASCII('/', '*'), ReqAny: [3][4]uint64{eofNumInit}},
+			{MinLen: 6, MaxLen: maxNumericView, RequireLeadWS: true, ReqAllASCII: eofASCII('/', '*'), ReqAny: [3][4]uint64{eofDigits, eofNumInit}},
+			// 5. Template scalar
+			{MinLen: 5, MaxLen: maxNumericView, FirstByteMask: orMask(eofMask('{', '$', '#', '%', '*', '@', '<', '_'), eofHigh), ReqAny: [3][4]uint64{orMask(eofMask('\r'), eofHigh)}},
+			{MinLen: 5, MaxLen: maxNumericView, FirstByteMask: eofMask('{', '$', '#', '%', '*'), LastByteMask: eofMask('}')},
+			{MinLen: 5, MaxLen: maxNumericView, FirstByteMask: eofMask('@'), LastByteMask: eofMask('}', ')')},
+			{MinLen: 5, MaxLen: maxNumericView, FirstByteMask: eofMask('<'), LastByteMask: eofMask('>')},
+			{MinLen: 9, MaxLen: maxNumericView, FirstByteMask: eofMask('_'), LastByteMask: eofMask('_')},
+			// 6. SQL fragment
+			{MinLen: maxNumericView + 1, MaxLen: 8192, RequireNoLeadWS: true, FirstByteMask: eofASCIIAlpha, ReqAllASCII: eofASCII('='), ReqAny: [3][4]uint64{eofSQLQuote, eofSQLStop}},
+			{MaxLen: maxNumericView, RequireNoLeadWS: true, FirstByteMask: orMask(orMask(eofMask('s', 'S', 'u', 'U', 'd', 'D', 'i', 'I', 'o', 'O', 'a', 'A', 'x', 'X', '\'', '"', '\\', '('), eofDigits), eofHigh), ReqAny: [3][4]uint64{eofHigh}},
+			{MinLen: 15, MaxLen: maxNumericView, RequireNoLeadWS: true, FirstByteMask: eofMask('s', 'S'), ReqAny: [3][4]uint64{eofSQLGap, eofMask('f', 'F')}},
+			{MaxLen: maxNumericView, ReqAny: [3][4]uint64{eofSQLQuote, eofSQLGap, eofSQLCmp}},
+			{MaxLen: maxNumericView, RequireNoLeadWS: true, FirstByteMask: orMask(orMask(eofDigits, eofASCIIAlpha), eofMask('\\')), ReqAny: [3][4]uint64{eofSQLQuote, eofSQLStop}},
+			{MaxLen: maxNumericView, RequireNoLeadWS: true, FirstByteMask: orMask(eofASCIIAlpha, eofMask('\\')), ReqAllASCII: eofASCII('/', '*'), ReqAny: [3][4]uint64{eofSQLQuote}},
+			{MaxLen: maxNumericView, ReqAllASCII: eofASCII(';'), ReqAny: [3][4]uint64{eofSQLQuote, eofSQLStop}},
+			{MaxLen: maxNumericView, ReqAllASCII: eofASCII(';', '/', '*'), ReqAny: [3][4]uint64{eofSQLQuote}},
+			{MinLen: 7, MaxLen: maxNumericView, RequireNoLeadWS: true, FirstByteMask: orMask(eofMask('u', 'U'), eofDigits), ReqAny: [3][4]uint64{eofMask('\n', '\r')}},
+			{MinLen: 7, MaxLen: maxNumericView, RequireNoLeadWS: true, FirstByteMask: orMask(eofMask('u', 'U'), eofDigits), ReqAllASCII: eofASCII('/', '*')},
+			{MinLen: 10, MaxLen: maxNumericView, RequireNoLeadWS: true, FirstByteMask: orMask(eofMask('('), eofDigits), ReqAllASCII: eofASCII(';')},
+			{MinLen: 7, MaxLen: maxNumericView, RequireNoLeadWS: true, FirstByteMask: orMask(eofMask('\'', '"', '('), eofDigits), ReqAny: [3][4]uint64{eofSQLGap, eofSQLInit}},
+			{MinLen: 7, MaxLen: maxNumericView, RequireNoLeadWS: true, FirstByteMask: eofMask('\'', '"'), ReqAllASCII: eofASCII('/', '*'), ReqAny: [3][4]uint64{eofSQLInit}},
+			// 7. Standalone markupRegion soundness
+			{MinLen: 16, MaxLen: 8192, Tracks: 1 << ragel.TrackRaw, FirstByteMask: eofMask('<'), ReqAllASCII: eofASCII('>'), ReqAny: [3][4]uint64{eofMask('(', '=')}},
+			{MinLen: 64, MaxLen: 8192, Tracks: 1 << ragel.TrackRaw, FirstByteMask: eofMask('i', 'e', 'f', 'c'), ReqAllASCII: eofASCII(' ', '[', ']', '=', '(')},
+		},
 	})
 	b.SetSubMachineEOFGuard(s.subs.scalarStream, ragel.SubEOFGuard{
 		RequireAnyFlags: []ragel.FlagID{
@@ -357,8 +467,10 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 			!morphemeL0Candidate(n, &st.RawTrim, &st.RawByteMask, st.Spaces) ||
 			(!morphemeGateAny(n, st) && !ctx.Flag(f.ssTrigUpload) && !(ctx.Flag(f.systemdBad) && st.RawByteMask[0]&(1<<'&') != 0)) {
 			entered &^= 1 << s.subs.morphemeIsland
-		} else if ctx.Flag(s.flags.uriSchemeHTTP) && !ctx.HasAnyChain() &&
+		} else if (ctx.Flag(s.flags.uriSchemeHTTP) || (st.HasDecoded && st.SingleLayerURL && (st.RawTrim.FirstByte|0x20 == 'h') && (st.NormTrim.FirstByte|0x20 == 'h') && sc.TrackHasFlag(ragel.TrackDecoded, s.flags.uriSchemeHTTP))) &&
+			!ctx.HasAnyChain() && (!st.HasDecoded || sc.TrackActiveChainWords(ragel.TrackDecoded) == [ragel.DirtyChainWords]uint64{}) &&
 			!ctx.Flag(s.flags.midSlashDotDot) && !ctx.Flag(s.flags.trailingDotDot) &&
+			(!st.HasDecoded || (!sc.TrackHasFlag(ragel.TrackDecoded, s.flags.midSlashDotDot) && !sc.TrackHasFlag(ragel.TrackDecoded, s.flags.trailingDotDot))) &&
 			st.RawTrim.LeadWS == 0 && st.RawTrim.TrailWS == 0 && !bindingShape(st) {
 			comb0 := st.RawByteMask[0] | st.NormByteMask[0]
 			comb1 := st.RawByteMask[1] | st.NormByteMask[1]

@@ -1,6 +1,9 @@
 package secvec
 
 import (
+	"unicode"
+	"unicode/utf8"
+
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
 )
@@ -37,6 +40,96 @@ const (
 	scalarBehHPP
 	scalarBehEmbeddedSmuggling
 )
+
+// scalarFoldAllowedLeadMask3 is the exact bitmask of UTF-8 lead bytes [0xc0..0xff]
+// that have at least one mapped codepoint in scalarFoldPlan.
+var scalarFoldAllowedLeadMask3 = compileScalarFoldLeadMask()
+
+func compileScalarFoldLeadMask() uint64 {
+	var m uint64
+	mark := func(r rune) {
+		var buf [4]byte
+		if n := utf8.EncodeRune(buf[:], r); n >= 2 && buf[0] >= 0xc0 {
+			m |= uint64(1) << (buf[0] - 192)
+		}
+	}
+	markRange := func(lo, hi rune) {
+		for r := lo; r <= hi; r++ {
+			mark(r)
+		}
+	}
+	markRange(0x80, 0x9f)
+	mark(0xad)
+	mark(0x180e)
+	markRange(0x300, 0x36f)
+	markRange(0x200b, 0x200f)
+	markRange(0x202a, 0x202e)
+	markRange(0x2060, 0x2069)
+	mark(0xfe0f)
+	mark(0xfeff)
+	mark(0xe0001)
+	markRange(0x1d400, 0x1d6a3)
+	markRange(0x1d7ce, 0x1d7ff)
+	for _, r := range "ΑαАаСсΕЕеΙιІіİıKΜМΝνΟОοоΡРрЅѕſΤТΧХх⁄∕。｡․" {
+		mark(r)
+	}
+	for _, s := range unicode.White_Space.R16 {
+		for r := rune(s.Lo); r <= rune(s.Hi); r += rune(s.Stride) {
+			if r >= utf8.RuneSelf {
+				mark(r)
+			}
+		}
+	}
+	for _, s := range unicode.White_Space.R32 {
+		for r := rune(s.Lo); r <= rune(s.Hi); r += rune(s.Stride) {
+			if r >= utf8.RuneSelf {
+				mark(r)
+			}
+		}
+	}
+	markRange(0xff01, 0xff5e)
+	markRange(0xfe50, 0xfe6b)
+	markRange(0xfb00, 0xfb06)
+	return m
+}
+
+func hasHexOrUniEscape(buf []byte) bool {
+	for i := 0; i+3 < len(buf); i++ {
+		if buf[i] != '\\' {
+			continue
+		}
+		c := buf[i+1]
+		if (c == 'x' || c == 'X') && isHexChar(buf[i+2]) && isHexChar(buf[i+3]) {
+			return true
+		}
+		if (c == 'u' || c == 'U') && i+5 < len(buf) &&
+			isHexChar(buf[i+2]) && isHexChar(buf[i+3]) && isHexChar(buf[i+4]) && isHexChar(buf[i+5]) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPctOrUniBytes(buf []byte) bool {
+	for i := 0; i+2 < len(buf); i++ {
+		if buf[i] != '%' {
+			continue
+		}
+		if isHexChar(buf[i+1]) && isHexChar(buf[i+2]) {
+			return true
+		}
+		if (buf[i+1] == 'u' || buf[i+1] == 'U') && i+5 < len(buf) &&
+			isHexChar(buf[i+2]) && isHexChar(buf[i+3]) && isHexChar(buf[i+4]) && isHexChar(buf[i+5]) {
+			return true
+		}
+	}
+	return false
+}
+
+func canScalarFoldMask(n int, m *[4]uint64) bool {
+	return n >= 4 && n <= maxNumericView &&
+		(m[0]&foldRareGateM0 != 0 || (m[2] != 0 && m[3] == 0) || m[3]&(scalarFoldAllowedLeadMask3|(uint64(1)<<(0xe5-192))) != 0)
+}
 
 func scalarBehCode(family string) int32 {
 	switch family {
@@ -705,16 +798,13 @@ func proveScalarFullWithLink(b []byte, mask *[4]uint64, c *ragel.ActionCtx, fact
 	if n >= 5 && n <= maxProofBytes && (mask[0]&objTmplM0 != 0 || mask[1]&objTmplM1 != 0 || hasEvasionUTF8Bytes(mask)) &&
 		(triggered || n <= 1024 && (maskHas(mask, '$') || maskHas(mask, '!') || (maskHas(mask, '{') && maskHas(mask, '}')))) {
 		tb := trimScalar(b)
-		if !(len(tb) >= 8 && facts.canObjectTemplatePreMask(tb, mask)) {
+		if len(tb) < 8 || (!facts.canObjectTemplatePreMask(tb, mask) && escapedPickleOrNestedMaskPossible(mask)) {
 			if p := facts.objectTemplate(b, mask); p.family != "" {
 				return p
 			}
 		}
 	}
-	if n >= 4 && n <= maxProofBytes &&
-		(mask[0]&foldRareGateM0 != 0 || hasEvasionUTF8Bytes(mask) ||
-			(maskHas(mask, '\\') && hasSlashHexOrOctal(b)) ||
-			(triggered && (maskHas(mask, '\t') || maskHas(mask, '\\') || maskHas(mask, '%') || mask[2]|mask[3] != 0))) {
+	if canScalarFoldMask(n, mask) {
 		if p := foldedScalarProof(b); p.family != "" {
 			return p
 		}
@@ -994,8 +1084,10 @@ func proveEscapedJSONScalar(raw []byte, mask *[4]uint64, scratch []byte) scalarP
 			if v := proveScalarMasked(folded, &fmask); v.family != "" {
 				return v
 			}
-			if v := foldedScalarProof(folded); v.family != "" {
-				return v
+			if canScalarFoldMask(len(folded), &fmask) {
+				if v := foldedScalarProof(folded); v.family != "" {
+					return v
+				}
 			}
 		}
 		if transportedSQL(folded, len(raw) > 0 && raw[0] == '\\' && isASCIIAlphaByte(folded[0])) {
@@ -1018,34 +1110,50 @@ func proveEscapedJSONScalar(raw []byte, mask *[4]uint64, scratch []byte) scalarP
 	if len(dec) <= 512 && (dmask[0]&launchCandM0 != 0 || dmask[1]&launchCandM1 != 0) && completeLaunchBytes(dec) {
 		return scalarProof{ClassCMDi, "inline_process"}
 	}
-	if p := proveScalarMasked(dec, &dmask); p.family != "" {
+	var rfDec referenceField
+	if p := (literalEvidence{}).proveScalarCoreWithLinkSkip(dec, &dmask, nil, nil, nil, false, nil, &rfDec, 0); p.family != "" {
 		return p
 	}
 	if len(dec) >= 6 && (dmask[0]&objTmplM0 != 0 || dmask[1]&objTmplM1 != 0 || hasEvasionUTF8Bytes(&dmask)) {
-		if p := objectTemplateScalarProofMasked(dec, &dmask); p.family != "" {
-			return p
+		tdecObj := trimScalar(dec)
+		if len(tdecObj) < 8 || (!(literalEvidence{}).canObjectTemplatePreMask(tdecObj, &dmask) && escapedPickleOrNestedMaskPossible(&dmask)) {
+			if p := objectTemplateScalarProofMasked(dec, &dmask); p.family != "" {
+				return p
+			}
 		}
 	}
 	if dmask[0]&encBrowsM0 != 0 && encodedBrowserDocument(dec, false) {
 		return scalarProof{ClassXSS, "encoded_document"}
 	}
-	if dmask[2]|dmask[3] != 0 || maskHas(&dmask, '\r') {
+	if canScalarFoldMask(len(dec), &dmask) {
 		if p := foldedScalarProof(dec); p.family != "" {
 			return p
 		}
 	}
 	if dmask[0]&(1<<'/'|1<<':') != 0 || maskHas(&dmask, '\\') {
 		tdec := trimScalar(dec)
-		if dp := destinationProof(tdec, incidentalDestination, nil); dp.family != "" {
+		rfT := &rfDec
+		var rfTrim referenceField
+		if len(tdec) != len(dec) {
+			rfT = &rfTrim
+		}
+		if dp := rfT.proof(tdec, incidentalDestination, nil); dp.family != "" {
 			return dp
 		}
-		if dp := destinationProof(tdec, navigationDestination, nil); dp.family == ClassOpenRedirect {
+		if dp := rfT.proof(tdec, navigationDestination, nil); dp.family == ClassOpenRedirect {
 			return dp
 		}
 	}
 	hiddenKeyword := false
 	if maskHas(&dmask, '\\') {
+		const hexEscLetters1 = (uint64(1) << ('u' - 64)) | (uint64(1) << ('U' - 64)) | (uint64(1) << ('x' - 64)) | (uint64(1) << ('X' - 64))
 		p := trimScalar(dec)
+		if dmask[1]&hexEscLetters1 == 0 || !hasHexOrUniEscape(p) {
+			if transportedSQL(p, false) {
+				return scalarProof{ClassSQLi, "sql_fragment"}
+			}
+			return scalarProof{}
+		}
 		startsWithEsc := len(p) > 0 && p[0] == '\\'
 		var fbuf [maxProofBytes]byte
 		nf := foldUnicodeHexEscapes(p, fbuf[:len(p)])
@@ -1072,11 +1180,13 @@ func proveEscapedJSONScalar(raw []byte, mask *[4]uint64, scratch []byte) scalarP
 				if len(folded) <= 512 && (fmask[0]&launchCandM0 != 0 || fmask[1]&launchCandM1 != 0) && completeLaunchBytes(folded) {
 					return scalarProof{ClassCMDi, "inline_process"}
 				}
-				if v := proveScalarMasked(folded, &fmask); v.family != "" {
+				if v := (literalEvidence{}).proveScalarCoreWithLinkSkip(folded, &fmask, nil, nil, nil, false, nil, nil, pfObjectTemplate); v.family != "" {
 					return v
 				}
-				if v := foldedScalarProof(folded); v.family != "" {
-					return v
+				if canScalarFoldMask(len(folded), &fmask) {
+					if v := foldedScalarProof(folded); v.family != "" {
+						return v
+					}
 				}
 			}
 		}
@@ -1103,8 +1213,11 @@ func proveDoublePercentScalar(raw []byte) scalarProof {
 	}
 	m1 := computeBytePresenceMask(b1)
 	if len(b1) >= 6 && (m1[0]&objTmplM0 != 0 || m1[1]&objTmplM1 != 0 || hasEvasionUTF8Bytes(&m1)) {
-		if p := objectTemplateScalarProofMasked(b1, &m1); p.family != "" {
-			return p
+		tb1 := trimScalar(b1)
+		if len(tb1) < 8 || (literalEvidence{}).canObjectTemplatePreMask(tb1, &m1) || escapedPickleOrNestedMaskPossible(&m1) {
+			if p := objectTemplateScalarProofMasked(b1, &m1); p.family != "" {
+				return p
+			}
 		}
 	}
 	if len(b1) >= 4 && (m1[0]&tmplCandM0 != 0 || m1[1]&tmplCandM1 != 0 || hasEvasionUTF8Bytes(&m1)) {
@@ -1117,7 +1230,7 @@ func proveDoublePercentScalar(raw []byte) scalarProof {
 			return p
 		}
 	}
-	if !maskHas(&m1, '%') {
+	if !maskHas(&m1, '%') || !hasPctOrUniBytes(b1) {
 		return scalarProof{}
 	}
 	var d2 [maxProofBytes]byte
@@ -1132,15 +1245,19 @@ func proveDoublePercentScalar(raw []byte) scalarProof {
 		}
 	}
 	if len(b2) >= 6 && (m2[0]&objTmplM0 != 0 || m2[1]&objTmplM1 != 0 || hasEvasionUTF8Bytes(&m2)) {
-		if p := objectTemplateScalarProofMasked(b2, &m2); p.family != "" {
-			return p
+		tb2 := trimScalar(b2)
+		if len(tb2) < 8 || (literalEvidence{}).canObjectTemplatePreMask(tb2, &m2) || escapedPickleOrNestedMaskPossible(&m2) {
+			if p := objectTemplateScalarProofMasked(b2, &m2); p.family != "" {
+				return p
+			}
 		}
 	}
+	var rf2 referenceField
 	if mayBeDestinationMask(&m2) {
-		if p := destinationProof(b2, incidentalDestination, nil); p.family != "" {
+		if p := rf2.proof(b2, incidentalDestination, nil); p.family != "" {
 			return p
 		}
-		if p := destinationProof(b2, navigationDestination, nil); p.family != "" {
+		if p := rf2.proof(b2, navigationDestination, nil); p.family != "" {
 			if p.family == ClassOpenRedirect && p.chain == "relative_authority" {
 				return scalarProof{ClassOpenRedirect, "relative_authority"}
 			}
@@ -1150,7 +1267,7 @@ func proveDoublePercentScalar(raw []byte) scalarProof {
 	if len(b2) <= 512 && (m2[0]&launchCandM0 != 0 || m2[1]&launchCandM1 != 0) && completeLaunchBytes(b2) {
 		return scalarProof{ClassCMDi, "inline_process"}
 	}
-	if p := proveScalarMasked(b2, &m2); p.family != "" {
+	if p := (literalEvidence{}).proveScalarCoreWithLinkSkip(b2, &m2, nil, nil, nil, false, nil, &rf2, pfObjectTemplate); p.family != "" {
 		return p
 	}
 	if maskHas(&m2, '\\') && maskHas(&m2, '=') {
@@ -1162,7 +1279,7 @@ func proveDoublePercentScalar(raw []byte) scalarProof {
 	if m2[0]&encBrowsM0 != 0 && encodedBrowserDocument(b2, false) {
 		return scalarProof{ClassXSS, "encoded_document"}
 	}
-	if maskHas(&m2, '%') {
+	if maskHas(&m2, '%') && hasPctOrUniBytes(b2) {
 		var d3 [maxProofBytes]byte
 		b3, ok3 := singlePercentDecodeUTF8(b2, true, d3[:0])
 		if ok3 && len(b3) > 0 && len(b3) < len(b2) {
@@ -1173,11 +1290,14 @@ func proveDoublePercentScalar(raw []byte) scalarProof {
 				}
 			}
 			if len(b3) >= 6 && (m3[0]&objTmplM0 != 0 || m3[1]&objTmplM1 != 0 || hasEvasionUTF8Bytes(&m3)) {
-				if p := objectTemplateScalarProofMasked(b3, &m3); p.family != "" {
-					return p
+				tb3 := trimScalar(b3)
+				if len(tb3) < 8 || (literalEvidence{}).canObjectTemplatePreMask(tb3, &m3) || escapedPickleOrNestedMaskPossible(&m3) {
+					if p := objectTemplateScalarProofMasked(b3, &m3); p.family != "" {
+						return p
+					}
 				}
 			}
-			if p := proveScalarMasked(b3, &m3); p.family != "" {
+			if p := (literalEvidence{}).proveScalarCoreWithLinkSkip(b3, &m3, nil, nil, nil, false, nil, nil, pfObjectTemplate); p.family != "" {
 				return p
 			}
 		}
@@ -1773,6 +1893,7 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 
 		var sharedRF *referenceField
 		var rfEvalStore referenceField
+		var rawPctDec []byte
 		if hasDest {
 			if c.Track() == ragel.TrackRaw && !maskHas(mask, 0) && maskHas(mask, '%') {
 				if maskHas(mask, '0') && len(b) >= 9 && len(b) <= 256 && nulEncodedNavigation(b) {
@@ -1790,7 +1911,7 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 					}
 				}
 			}
-			if (maskHas(mask, '\\') || mask[0]&(1<<'\t'|1<<'\n'|1<<'\r'|1<<0x1b) != 0 || mask[2]|mask[3] != 0) && len(b) >= 8 {
+			if len(b) >= 8 && ((b[0] == '\\' && hasHexOrUniEscape(b)) || (len(b) <= maxNumericView && (maskHas(mask, '\r') || mask[3]&scalarFoldAllowedLeadMask3 != 0))) {
 				if p := concealedEndpoint(b); recordBeh(p) {
 					return true
 				}
@@ -1810,6 +1931,9 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 			if findByte(evalDest, '%') >= 0 && c.Track() == ragel.TrackRaw && len(evalDest) <= maxProofBytes {
 				if dec, ok := singlePercentDecodeUTF8(evalDest, false, decDestBuf[:0]); ok && len(dec) > 0 && len(dec) < len(evalDest) {
 					pctDec = dec
+					if len(evalDest) == len(b) && len(b) > 0 && &evalDest[0] == &b[0] {
+						rawPctDec = dec
+					}
 					if info := externalDestDomainInfoRef(dec, &rfPct); info != 0 && !dryRun {
 						c.SetReg(spec.regs.uriDestDomain, info)
 						emitted = true
@@ -1879,8 +2003,10 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 			if p := rfPtr.proof(evalDest, incidentalDestination, nil); emitDestProof(p, evalDest, 0) {
 				return true
 			}
+			var pPctInc scalarProof
 			if len(pctDec) >= 6 {
-				if p := rfPct.proof(pctDec, incidentalDestination, nil); p.family == ClassSSRF && recordBeh(p) {
+				pPctInc = rfPct.proof(pctDec, incidentalDestination, nil)
+				if pPctInc.family == ClassSSRF && recordBeh(pPctInc) {
 					return true
 				}
 			}
@@ -1913,7 +2039,7 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 				}
 			}
 			if !navSet && c.Track() == ragel.TrackRaw && maskHas(mask, '%') && mayBePercentNavScalar(evalDest) {
-				pT, pF, isNav := evalPercentNavPair(evalDest, pctDec, &rfPct)
+				pT, pF, isNav := evalPercentNavPair(evalDest, pctDec, &rfPct, pPctInc)
 				if !isNav {
 					if pT.family != "" && pF.family != "" {
 						if emitDestProof(pT, evalDest, 0) {
@@ -1951,13 +2077,19 @@ func evalScalarStream(c *ragel.ActionCtx, spec *embedRulesSpec, dryRun bool, scr
 				return true
 			}
 			if hasProve && c.Track() == ragel.TrackRaw && maskHas(mask, '%') && n >= 6 && n <= 512 {
+				dec := rawPctDec
 				var pdecBuf [512]byte
-				if dec, ok := singlePercentDecodeUTF8(b, false, pdecBuf[:0]); ok && len(dec) >= 4 && len(dec) < len(b) {
+				if len(dec) == 0 && hasPctOrUniBytes(b) {
+					if d, ok := singlePercentDecodeUTF8(b, false, pdecBuf[:0]); ok && len(d) >= 4 && len(d) < len(b) {
+						dec = d
+					}
+				}
+				if len(dec) >= 4 && len(dec) < len(b) {
 					dm := computeBytePresenceMask(dec)
 					if p := proveScalarMasked(dec, &dm); recordBeh(p) {
 						return true
 					}
-					if dm[2]|dm[3] != 0 {
+					if dm[2]|dm[3] != 0 && canScalarFoldMask(len(dec), &dm) {
 						if p := foldedScalarProof(dec); recordBeh(p) {
 							return true
 						}
@@ -2814,8 +2946,10 @@ func (m *docContextModule) scalarStreamRules(b *ragel.Builder) {
 		"/admin ", "/admin%20", "/admin%09", "/internal ", "/internal%20",
 		"/manager ", "/manager%20", "/actuator ", "/actuator%20", "/console ", "/console%20",
 		"?callback=", "?jsonp=", "?cb=",
-		"content://", "rar://", "zip://", "zlib://", "bzip2://", "ogg://", "compress.zlib://", "compress.bzip2://",
 	)
+	ruleTrig(f.ssTrigProve, ciLitGroup(b,
+		"content://", "rar://", "zip://", "zlib://", "bzip2://", "ogg://", "compress.zlib://", "compress.bzip2://",
+	))
 	b.PrefixFlag(ragel.PrefixSOI, true, f.ssTrigProve,
 		"mv ", "cp ", "rm ", "chmod ", "chown ", "echo ", "which ", "while ",
 		"touch ", "mkdir ", "dd ", "kill ", "head ", "tail ", "grep ",

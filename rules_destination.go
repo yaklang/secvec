@@ -515,17 +515,36 @@ func percentNavigationPreDecode(work []byte, urlCarrier bool) scalarProof {
 	return scalarProof{}
 }
 
+func mayConcealEndpointBytes(b []byte) bool {
+	if len(b) < 8 {
+		return false
+	}
+	if b[0] == '\\' {
+		return true
+	}
+	if len(b) > maxNumericView {
+		return false
+	}
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c == '\r' || (c >= 0xc0 && scalarFoldAllowedLeadMask3&(uint64(1)<<(c-192)) != 0) {
+			return true
+		}
+	}
+	return false
+}
+
 // evalPercentNavPair evaluates both (urlCarrier=true, false) for incidentalDestination
-// and (if both empty) navigationDestination while reusing the already-decoded pctDec
-// and parsed rfPct when pctDec has no remaining '%' (single-layer URL encoding).
-func evalPercentNavPair(raw, pctDec []byte, rfPct *referenceField) (pT, pF scalarProof, nav bool) {
+// and (if both empty) navigationDestination while reusing already-decoded pctDec,
+// parsed rfPct, and already-evaluated pPctInc (incidentalDestination on pctDec).
+func evalPercentNavPair(raw, pctDec []byte, rfPct *referenceField, pPctInc scalarProof) (pT, pF scalarProof, nav bool) {
 	if len(raw) < 8 || len(raw) > 3*maxNumericView {
 		return scalarProof{}, scalarProof{}, false
 	}
 	if len(pctDec) >= 6 && findByte(pctDec, '%') < 0 {
 		// Single-layer %XX: pctDec == dec1 for urlCarrier=false and work for urlCarrier=true!
 		if len(pctDec) != len(raw) {
-			pT = rfPct.proof(pctDec, incidentalDestination, nil)
+			pT = pPctInc
 		}
 		pF = percentNavigationPreDecode(raw, false)
 		if pF.family == "" {
@@ -543,31 +562,107 @@ func evalPercentNavPair(raw, pctDec []byte, rfPct *referenceField) (pT, pF scala
 				}
 			}
 			if pF.family == "" {
-				if p := rfPct.proof(pctDec, incidentalDestination, nil); p.family == ClassOpenRedirect {
-					pF = p
-				} else if p := concealedEndpoint(pctDec); p.family != "" {
-					pF = p
+				if pPctInc.family == ClassOpenRedirect {
+					pF = pPctInc
+				} else if mayConcealEndpointBytes(pctDec) {
+					if p := concealedEndpoint(pctDec); p.family != "" {
+						pF = p
+					}
 				}
 			}
 		}
 		if pT.family != "" || pF.family != "" {
 			return pT, pF, false
 		}
+		pNav := rfPct.proof(pctDec, navigationDestination, nil)
 		if len(pctDec) != len(raw) {
-			pT = rfPct.proof(pctDec, navigationDestination, nil)
+			pT = pNav
 		}
-		if p := rfPct.proof(pctDec, navigationDestination, nil); p.family == ClassOpenRedirect {
-			pF = p
+		if pNav.family == ClassOpenRedirect {
+			pF = pNav
 		}
 		return pT, pF, true
 	}
-	pT = percentNavigationScalar(raw, true, incidentalDestination)
-	pF = percentNavigationScalar(raw, false, incidentalDestination)
+	// Multi-layer %XX (pctDec contains '%' or decode failed): decode dec2 once and share
+	// referenceField across incidental and navigation queries for both urlCarrier modes.
+	var dec2Buf [3 * maxNumericView]byte
+	var dec2 []byte
+	var okDec2 bool
+	var rfDec2 referenceField
+	var preT, preF scalarProof
+	if len(pctDec) >= 6 {
+		preT = percentNavigationPreDecode(pctDec, true)
+		if findByte(pctDec, '%') >= 0 {
+			dec2, okDec2 = singlePercentDecodeUTF8(pctDec, false, dec2Buf[:0])
+		}
+	}
+	preF = percentNavigationPreDecode(raw, false)
+
+	evalTier := func(work, dec []byte, rfDec *referenceField, pre scalarProof, urlCarrier bool, use destinationUse) scalarProof {
+		if len(work) < 6 {
+			return scalarProof{}
+		}
+		if urlCarrier && len(work) != len(raw) {
+			if use == incidentalDestination {
+				if pPctInc.family != "" {
+					return pPctInc
+				}
+			} else if p := rfPct.proof(work, use, nil); p.family != "" {
+				return p
+			}
+		}
+		if pre.family != "" {
+			return pre
+		}
+		if len(dec) == 0 {
+			return scalarProof{}
+		}
+		if hasEncodedLeadingSlashes(work) {
+			target := dec
+			var buf3 [maxNumericView]byte
+			if findByte(dec, '%') >= 0 && len(dec) <= len(buf3) {
+				if d3, ok3 := singlePercentDecodeUTF8(dec, false, buf3[:0]); ok3 {
+					target = d3
+				}
+			}
+			if _, valid := readNavigation(target, navigationDestination); valid {
+				return scalarProof{ClassOpenRedirect, "scheme_boundary"}
+			}
+		}
+		if hasSelectiveEncodedSlashAt(work) {
+			if r, valid := readNavigation(dec, navigationDestination); valid && operandStarts(r.tail, "/@") {
+				host, _, _ := takeOperand(r.tail[2:], '/')
+				if navigationHost(host) {
+					return scalarProof{ClassOpenRedirect, "authority_boundary"}
+				}
+			}
+		}
+		if p := rfDec.proof(dec, use, nil); p.family == ClassOpenRedirect {
+			return p
+		}
+		if mayConcealEndpointBytes(dec) {
+			if p := concealedEndpoint(dec); p.family != "" {
+				return p
+			}
+		}
+		return scalarProof{}
+	}
+
+	var dec2Slice []byte
+	if okDec2 {
+		dec2Slice = dec2
+	}
+	if len(pctDec) >= 6 {
+		pT = evalTier(pctDec, dec2Slice, &rfDec2, preT, true, incidentalDestination)
+	}
+	pF = evalTier(raw, pctDec, rfPct, preF, false, incidentalDestination)
 	if pT.family != "" || pF.family != "" {
 		return pT, pF, false
 	}
-	pT = percentNavigationScalar(raw, true, navigationDestination)
-	pF = percentNavigationScalar(raw, false, navigationDestination)
+	if len(pctDec) >= 6 {
+		pT = evalTier(pctDec, dec2Slice, &rfDec2, preT, true, navigationDestination)
+	}
+	pF = evalTier(raw, pctDec, rfPct, preF, false, navigationDestination)
 	return pT, pF, true
 }
 

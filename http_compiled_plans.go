@@ -3,9 +3,6 @@
 package secvec
 
 import (
-	"unicode"
-	"unicode/utf8"
-
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/plans"
@@ -483,58 +480,6 @@ var httpReqRecordEvalSpec = func() ragel.RequestRecordEvalSpec {
 		QueryKVSpec:       &httpKVListSpec,
 	}
 }()
-
-// scalarFoldAllowedLeadMask3 is the exact bitmask of UTF-8 lead bytes [0xc0..0xff]
-// that have at least one mapped codepoint in scalarFoldPlan.
-var scalarFoldAllowedLeadMask3 = compileScalarFoldLeadMask()
-
-func compileScalarFoldLeadMask() uint64 {
-	var m uint64
-	mark := func(r rune) {
-		var buf [4]byte
-		if n := utf8.EncodeRune(buf[:], r); n >= 2 && buf[0] >= 0xc0 {
-			m |= uint64(1) << (buf[0] - 192)
-		}
-	}
-	markRange := func(lo, hi rune) {
-		for r := lo; r <= hi; r++ {
-			mark(r)
-		}
-	}
-	markRange(0x80, 0x9f)
-	mark(0xad)
-	mark(0x180e)
-	markRange(0x300, 0x36f)
-	markRange(0x200b, 0x200f)
-	markRange(0x202a, 0x202e)
-	markRange(0x2060, 0x2069)
-	mark(0xfe0f)
-	mark(0xfeff)
-	mark(0xe0001)
-	markRange(0x1d400, 0x1d6a3)
-	markRange(0x1d7ce, 0x1d7ff)
-	for _, r := range "ΑαАаСсΕЕеΙιІіİıKΜМΝνΟОοоΡРрЅѕſΤТΧХх⁄∕。｡․" {
-		mark(r)
-	}
-	for _, s := range unicode.White_Space.R16 {
-		for r := rune(s.Lo); r <= rune(s.Hi); r += rune(s.Stride) {
-			if r >= utf8.RuneSelf {
-				mark(r)
-			}
-		}
-	}
-	for _, s := range unicode.White_Space.R32 {
-		for r := rune(s.Lo); r <= rune(s.Hi); r += rune(s.Stride) {
-			if r >= utf8.RuneSelf {
-				mark(r)
-			}
-		}
-	}
-	markRange(0xff01, 0xff5e)
-	markRange(0xfe50, 0xfe6b)
-	markRange(0xfb00, 0xfb06)
-	return m
-}
 
 func isPureBase64Mask(mask *[4]uint64) bool {
 	const b64M0 = (uint64(0x3ff) << '0') | (1 << '+') | (1 << '-') | (1 << '/') | (1 << '=')

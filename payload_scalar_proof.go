@@ -763,7 +763,8 @@ func (facts literalEvidence) proveScalarSkip(b []byte, m *[4]uint64, loader func
 		if (!caseFoldProved || m[0]&(1<<1|1<<3|1<<5) != 0) &&
 			(m[0]&(1<<'<'|1<<'='|1<<3|1<<'\n'|1<<'\r'|1<<'/'|1<<'+'|1<<'.'|1<<':'|1<<';') != 0 || maskHas(m, '_') || maskHas(m, '\\') ||
 				(n >= 263 && b[257] == 'u') || (n >= 30 && b[0] == 'P' && b[1] == 'K')) &&
-			(m[0]&(1<<'<'|1<<' '|1<<'\t'|1<<'='|1<<3|1<<'\n') != 0 || maskHas(m, '_') || maskHas(m, '\\') ||
+			(m[0]&(1<<'<'|1<<' '|1<<'\t'|1<<3|1<<'\n') != 0 || maskHas(m, '_') || maskHas(m, '\\') ||
+				(maskHas(m, '=') && uploadLinkname.possible(m)) ||
 				(n >= 263 && b[257] == 'u') || (n >= 30 && b[0] == 'P' && b[1] == 'K')) {
 			famMask |= pfUploadCfg
 		}

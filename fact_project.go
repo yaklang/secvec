@@ -58,6 +58,8 @@ type fieldProjection struct {
 
 func (p *fieldProjection) ObserveWholeActions() bool { return p.actions != nil }
 
+const hardFieldGap = ragel.Pending | ragel.Partial | ragel.Overflow | ragel.Truncated
+
 // SkipFieldActions may only elide an action whose complete value is
 // determined by the committed spelling. Never infer measured zeros from
 // the absence of triggers. Independent subscriptions still need actions.
@@ -70,7 +72,23 @@ func (p *fieldProjection) SkipFieldActions(o ragel.FlowOutput) bool {
 		return false
 	}
 	f, _ := o.FactsPtr()
-	if f == nil || f.Status != 0 || id.Discontinuous {
+	if f == nil || id.Discontinuous {
+		return false
+	}
+	if f.Status != 0 {
+		if f.Status&hardFieldGap != 0 && p.observePtr != nil && p.observe == nil {
+			switch id.Part {
+			case plans.FlowQueryName, plans.FlowQueryValue,
+				plans.FlowCookieName, plans.FlowCookieValue,
+				plans.FlowFormName, plans.FlowFormValue,
+				plans.FlowJSONName, plans.FlowJSONString, plans.FlowJSONLiteral:
+				return true
+			case plans.FlowHeaderValue:
+				if id.Property.Role != plans.HeaderContentType && id.Property.Role != plans.HeaderForwardedPrefix {
+					return true
+				}
+			}
+		}
 		return false
 	}
 	if f.Raw.Bytes == 0 {
@@ -334,7 +352,6 @@ func (p *fieldProjection) project(o ragel.FlowOutput, f *ragel.FieldFacts, role 
 	if !o.Alias() && f.Derived.View != ragel.RawView {
 		from.view = f.Derived.View
 	}
-	const hardFieldGap = ragel.Pending | ragel.Partial | ragel.Overflow | ragel.Truncated
 	if f.Raw.Bytes > 0 && (id.Part == ragel.FlowContent || active && f.Status&hardFieldGap == 0) {
 		if a, ok := o.Actions(); ok {
 			c.views++

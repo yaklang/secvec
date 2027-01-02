@@ -166,6 +166,141 @@ func FinishScalarSpectrumOnly(v *[128]float32, stats *ragel.Rollup) {
 	}
 }
 
+// ClassifyCompactScalar classifies a <=64B CompactScalar when C99 AdmitKind == 0.
+func ClassifyCompactScalar(sc *ragel.CompactScalar, words uint64, classes ragel.Class) (kind uint8, boolean, ok bool) {
+	if sc == nil || sc.Complete == 0 || sc.Width < 1 || sc.Width > 64 {
+		return 0, false, false
+	}
+	n := int(sc.Width)
+	word := ragel.FlowWord{Tags: sc.WordTags, Hits: sc.WordHits, Whole: sc.WordWhole != 0}
+	if word.Hits != 0 && word.Whole && sc.Forms&fieldplan.TextWord != 0 && words == 0 && classes == 0 {
+		word.Hits = fieldplan.RelevantHits(word.Hits, n)
+	}
+	k, ok := classifyWidth(n, sc.Forms, word)
+	if !ok {
+		return 0, false, false
+	}
+	return uint8(k), sc.Forms&fieldplan.ScalarBoolean != 0, true
+}
+
+// WriteCompactScalar projects a pre-classified <=64B CompactScalar directly into
+// a caller-owned zeroed vector without copying into ragel.ViewFacts / Rollup.
+func WriteCompactScalar(v *[128]float32, sc *ragel.CompactScalar, kind uint8, boolean, delay bool) bool {
+	k := scalarKind(kind)
+	n := int(sc.Width)
+	if sc.Complete == 0 || n < 1 || n > 64 || (k != cleanNumber && k != cleanIdent && k != cleanHex) {
+		return false
+	}
+	if !delay || n < 3 {
+		FinishSketch((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), sc.Sketch, n)
+	}
+	if n > 1 {
+		v[DimShannonEntropy] = Ratio(sc.Entropy / 8)
+		if !delay {
+			WriteSpectrum(sc.Channels, n-1, n-1, v[TransitionDimStart:SketchDimStart])
+		}
+	}
+	c := sc.Counts
+	if n > 2 {
+		v[DimRepeatRunRatio] = Ratio(math.Max(float64(sc.Adjacent)/float64(n-1), .75*float64(sc.Lag3+sc.Lag2Only)/float64(n-1)))
+		v[DimTokenSwitchRate] = Ratio(float64(byte(c>>(8*fieldplan.LaneSwitches))) / float64(n-1) * 1.4)
+	}
+	v[DimPayloadLenLog] = scalarLenLog[n]
+	digits := int(byte(c >> (8 * fieldplan.LaneDigits)))
+	lower := int(byte(c >> (8 * fieldplan.LaneLower)))
+	upper := int(byte(c >> (8 * fieldplan.LaneUpper)))
+	alpha := lower + upper
+	symbols := n - digits - alpha
+	if symbols > 0 {
+		distinct := max(1, bits.OnesCount16(uint16(sc.Tags)&(fieldplan.HasDash|fieldplan.HasUnderscore)))
+		v[DimSymbolRichness] = Ratio(float64(distinct) / float64(min(20, n)))
+		v[DimSymbolDensity] = Ratio(float64(symbols) / float64(n))
+	}
+	if k == cleanNumber {
+		v[DimNumericPurity] = 1
+		return true
+	}
+	flips := int(byte(c >> (8 * fieldplan.LaneFlips)))
+	if pairs := int(byte(c >> (8 * fieldplan.LaneAlphaPairs))); pairs > 0 {
+		v[DimCaseFlipRate] = Ratio(float64(flips) / float64(pairs) * 1.6)
+	}
+	if n >= 48 && (k == cleanIdent || n == 64) {
+		v[DimEntropyJump] = Clamp(sc.Spread / 5)
+	}
+	v[DimHeadTailDiverge] = scalarDivergence(n, int(sc.SplitHead[0]), int(sc.SplitHead[1]), digits, int(sc.SplitTotal[1]))
+	mixed := upper > 0 && lower > 0
+	alternating := upper >= 4 && lower >= 8 && flips >= 6
+	if k == cleanHex {
+		if alpha > 0 {
+			v[DimAlphaIdentPurity] = .85
+			if digits*2 >= n {
+				v[DimAlphaIdentPurity] = .35
+			}
+		}
+		if n == 36 {
+			v[DimHashLike] = 1
+		} else if digits > 0 && alpha > 0 {
+			v[DimHashLike] = .98
+		}
+		if mixed && (digits > 0 || alternating) {
+			v[DimB64JWTLike] = .90
+		}
+		v[DimNaturalTextLike] = NaturalTextLike(n, true, 0, alpha, int(byte(c>>(8*fieldplan.LaneVowels))), 0, symbols)
+		return true
+	}
+	if boolean && (n == 4 || n == 5) {
+		v[DimNumericPurity] = .8
+	} else {
+		v[DimNumericPurity] = Ratio(.25 * float64(digits) / float64(n))
+	}
+	switch {
+	case alpha == n:
+		v[DimAlphaIdentPurity] = 1
+	case n >= 16 && digits*2 >= n:
+		v[DimAlphaIdentPurity] = .35
+	default:
+		v[DimAlphaIdentPurity] = .85
+	}
+	if n >= 16 && int(byte(c>>(8*fieldplan.LaneHex))) == n && digits > 0 && alpha > 0 {
+		if n <= 64 && n%8 == 0 || n == 96 || n == 128 {
+			v[DimHashLike] = .98
+		} else if n%2 == 0 {
+			v[DimHashLike] = .80
+		}
+	}
+	if n >= 12 && mixed {
+		if digits > 0 {
+			v[DimB64JWTLike] = .72
+		}
+		if n%4 == 0 && (digits > 0 || n >= 24 && alternating) {
+			v[DimB64JWTLike] = .90
+			v[DimAlphaIdentPurity] = .28
+			v[Dim2xSuppressCleanStruct] = .95
+		}
+	}
+	return true
+}
+
+// FinishCompactScalarDelayed completes the transition spectrum and 3/4-gram sketch
+// skipped when WriteCompactScalar was called with delay=true.
+func FinishCompactScalarDelayed(v *[128]float32, sc *ragel.CompactScalar) {
+	n := int(sc.Width)
+	if n >= 3 {
+		FinishSketch((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), sc.Sketch, n)
+	}
+	if n > 1 {
+		WriteSpectrum(sc.Channels, n-1, n-1, v[TransitionDimStart:SketchDimStart])
+	}
+}
+
+// FinishCompactScalarSpectrumOnly completes only the transition spectrum [40..47]
+// when the 3/4-gram sketch is provided via ragel.DeferredSketch12.
+func FinishCompactScalarSpectrumOnly(v *[128]float32, sc *ragel.CompactScalar) {
+	if n := int(sc.Width); n > 1 {
+		WriteSpectrum(sc.Channels, n-1, n-1, v[TransitionDimStart:SketchDimStart])
+	}
+}
+
 // Delayed projection retains only counts. Selection and ranking cannot
 // acquire access to the source spelling or restart a terminal.
 func Scalar(stats ragel.Rollup, kind scalarKind, boolean, delay bool) (v [128]float32, ok bool) {

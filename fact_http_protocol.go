@@ -148,6 +148,7 @@ type httpProtocolFacts struct {
 	jsonPendingCLPar       int
 	jsonPendingTEPar       int
 	jsonFirstCL            int64
+	jsonKeyBloom           uint64
 	jsonKeyCount           int
 	jsonCurIdx             int
 	jsonCurScope           int32
@@ -1598,6 +1599,48 @@ func hasJSONControlOrLineSep(s string) bool {
 	return false
 }
 
+func classifySensitiveJSONKeyASCII(s string) uint16 {
+	switch s {
+	case "role", "admin", "isadmin", "is_admin", "permission", "permissions", "privilege", "privileges",
+		"scope", "sub", "alg", "typ", "exp", "aud", "iss", "auth", "verified", "group", "groups", "tier", "level", "bypass":
+		return jsonKeyFlagSensitive | jsonKeyFlagAuth
+	case "cmd", "command", "exec", "user", "username", "email", "account", "amount", "price",
+		"status", "action", "token", "id", "uid", "userid", "user_id", "__proto__", "constructor", "prototype", "@type",
+		"url", "redirect", "next", "target", "host", "password", "passwd", "secret", "key",
+		"balance", "credit", "discount", "total", "qty", "quantity", "owner", "plan",
+		"active", "enabled", "allow", "deny", "debug", "eval", "query", "filter", "where", "table", "file", "path":
+		return jsonKeyFlagSensitive
+	}
+	return 0
+}
+
+func classifySensitiveJSONKeyFast(s string, kflags uint16, rawMask *[4]uint64) uint16 {
+	if kflags == 0 {
+		m := len(s)
+		if m < 2 || m > 11 {
+			return 0
+		}
+		if rawMask != nil && rawMask[1]&(uint64(0x3ffffff)<<1) == 0 {
+			return classifySensitiveJSONKeyASCII(s)
+		}
+		var buf [12]byte
+		hasUpper := false
+		for i := 0; i < m; i++ {
+			c := s[i]
+			if c >= 'A' && c <= 'Z' {
+				hasUpper = true
+				c += 'a' - 'A'
+			}
+			buf[i] = c
+		}
+		if !hasUpper {
+			return classifySensitiveJSONKeyASCII(s)
+		}
+		return classifySensitiveJSONKeyASCII(string(buf[:m]))
+	}
+	return classifySensitiveJSONKey(s)
+}
+
 func classifySensitiveJSONKey(s string) uint16 {
 	var buf [32]byte
 	n := 0
@@ -1914,34 +1957,37 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 			case "components":
 				p.jsonSchemaFlags |= 2
 			}
-			switch {
-			case eqFoldTrimJSONKey(text, "@type") || eqFoldTrimJSONKey(text, "__type") ||
-				eqFoldTrimJSONKey(text, "@class") || eqFoldTrimJSONKey(text, "_class") ||
-				eqFoldTrimJSONKey(text, "__class__") ||
-				eqFoldTrimJSONKey(text, "classname") || eqFoldTrimJSONKey(text, "class_name") ||
-				eqFoldTrimJSONKey(text, "typename") || eqFoldTrimJSONKey(text, "type_name"):
-				p.jsonPendingTypeKey = 1
-				p.jsonPendingKeyScope = scopeID
-			case eqFoldTrimJSONKey(text, "$type") || eqFoldTrimJSONKey(text, "$class"):
-				p.jsonPendingTypeKey = 2
-				p.jsonPendingKeyScope = scopeID
-			case eqFoldTrimJSONKey(text, "py/object") || eqFoldTrimJSONKey(text, "py/reduce") ||
-				eqFoldTrimJSONKey(text, "py/newobj") || eqFoldTrimJSONKey(text, "__reduce__") ||
-				eqFoldTrimJSONKey(text, "__reduce_ex__"):
-				p.jsonDeser = true
-			case eqFoldTrimJSONKey(text, "_method") || eqFoldTrimJSONKey(text, "http_method") || eqFoldTrimJSONKey(text, "x-http-method-override"):
-				p.jsonPendingMethod = true
-				p.jsonPendingKeyScope = scopeID
-			case eqFoldTrimJSONKey(text, "alg"):
-				p.jsonPendingAlg = true
-				p.jsonPendingKeyScope = scopeID
-			case eqFoldTrimJSONKey(text, "kid"):
-				p.jsonPendingKid = true
-				p.jsonPendingKeyScope = scopeID
-			case eqFoldTrimJSONKey(text, "payload") || eqFoldTrimJSONKey(text, "claims"):
-				p.jsonSawJWTPayload = true
-				if p.jsonSawAlgNone {
-					p.jsonAuthTamper = true
+			switch text[0] {
+			case '@', '_', 'c', 'C', 't', 'T', '$', 'p', 'P', 'h', 'H', 'x', 'X', 'a', 'A', 'k', 'K', ' ', '\t':
+				switch {
+				case eqFoldTrimJSONKey(text, "@type") || eqFoldTrimJSONKey(text, "__type") ||
+					eqFoldTrimJSONKey(text, "@class") || eqFoldTrimJSONKey(text, "_class") ||
+					eqFoldTrimJSONKey(text, "__class__") ||
+					eqFoldTrimJSONKey(text, "classname") || eqFoldTrimJSONKey(text, "class_name") ||
+					eqFoldTrimJSONKey(text, "typename") || eqFoldTrimJSONKey(text, "type_name"):
+					p.jsonPendingTypeKey = 1
+					p.jsonPendingKeyScope = scopeID
+				case eqFoldTrimJSONKey(text, "$type") || eqFoldTrimJSONKey(text, "$class"):
+					p.jsonPendingTypeKey = 2
+					p.jsonPendingKeyScope = scopeID
+				case eqFoldTrimJSONKey(text, "py/object") || eqFoldTrimJSONKey(text, "py/reduce") ||
+					eqFoldTrimJSONKey(text, "py/newobj") || eqFoldTrimJSONKey(text, "__reduce__") ||
+					eqFoldTrimJSONKey(text, "__reduce_ex__"):
+					p.jsonDeser = true
+				case eqFoldTrimJSONKey(text, "_method") || eqFoldTrimJSONKey(text, "http_method") || eqFoldTrimJSONKey(text, "x-http-method-override"):
+					p.jsonPendingMethod = true
+					p.jsonPendingKeyScope = scopeID
+				case eqFoldTrimJSONKey(text, "alg"):
+					p.jsonPendingAlg = true
+					p.jsonPendingKeyScope = scopeID
+				case eqFoldTrimJSONKey(text, "kid"):
+					p.jsonPendingKid = true
+					p.jsonPendingKeyScope = scopeID
+				case eqFoldTrimJSONKey(text, "payload") || eqFoldTrimJSONKey(text, "claims"):
+					p.jsonSawJWTPayload = true
+					if p.jsonSawAlgNone {
+						p.jsonAuthTamper = true
+					}
 				}
 			}
 		}
@@ -1951,7 +1997,7 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 				p.jsonParserDiff = true
 			}
 			h, nlen, kflags := normalizeJSONKey(text)
-			sens := classifySensitiveJSONKey(text)
+			sens := classifySensitiveJSONKeyFast(text, kflags, rawMask)
 			if sens != 0 {
 				p.jsonPendingSensKey = true
 				p.jsonPendingSensScope = scopeID
@@ -1967,17 +2013,20 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 					p.jsonAuthTamper = true
 				}
 			}
+			bloomBit := uint64(1) << (uint(h^(uint64(scopeID)*0x9e3779b97f4a7c15)) & 63)
 			found := -1
-			for i := 0; i < p.jsonKeyCount; i++ {
-				if slots[i].scopeID == scopeID && slots[i].normHash == h && slots[i].normLen == nlen {
-					found = i
-					break
+			if p.jsonKeyBloom&bloomBit != 0 {
+				for i := 0; i < p.jsonKeyCount; i++ {
+					if slots[i].scopeID == scopeID && slots[i].normHash == h && slots[i].normLen == nlen {
+						found = i
+						break
+					}
 				}
 			}
 			if found >= 0 {
 				p.jsonDupIdx = found
 				p.jsonDupScope = scopeID
-				p.jsonDupFlags = kflags | slots[found].flags | classifySensitiveJSONKey(text)
+				p.jsonDupFlags = kflags | slots[found].flags | sens
 				p.jsonDupActive = true
 				if p.jsonDupFlags&(jsonKeyFlagEscaped|jsonKeyFlagPadded) != 0 {
 					p.jsonParserDiff = true
@@ -1988,6 +2037,7 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 			} else if p.jsonKeyCount < len(slots) {
 				idx := p.jsonKeyCount
 				p.jsonKeyCount++
+				p.jsonKeyBloom |= bloomBit
 				slots[idx] = jsonKeySlot{
 					scopeID:  scopeID,
 					normHash: h,
@@ -1998,14 +2048,14 @@ func (p *httpProtocolFacts) observeJSONField(part ragel.FlowPart, parent int, sc
 				p.jsonCurScope = scopeID
 			}
 		}
-		if len(text) == 4 && eqFoldTrimJSONKey(text, "body") {
+		if len(text) == 4 && (text[0]|32 == 'b' || text[0] <= ' ') && eqFoldTrimJSONKey(text, "body") {
 			p.jsonSawBody = true
-		} else if len(text) == 7 && eqFoldTrimJSONKey(text, "headers") {
+		} else if len(text) == 7 && (text[0]|32 == 'h' || text[0] <= ' ') && eqFoldTrimJSONKey(text, "headers") {
 			p.jsonSawHeaders = true
 			p.jsonHeadersParent = parent
 			p.jsonTupleExpectCL = false
 			p.jsonTupleExpectTE = false
-		} else if len(text) >= 14 && len(text) <= 20 {
+		} else if len(text) >= 14 && len(text) <= 20 && (text[0]|32 == 'c' || text[0]|32 == 't' || text[0] <= ' ') {
 			if eqFoldTrimJSONKey(text, "content-length") {
 				p.jsonPendingCL = true
 				p.jsonPendingCLPar = parent

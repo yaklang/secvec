@@ -9,9 +9,9 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/internal/fielddecision"
+	"github.com/yaklang/secvec/internal/fieldplan"
 	"github.com/yaklang/secvec/plans"
 	"github.com/yaklang/secvec/projector"
-	"github.com/yaklang/secvec/vecplan"
 )
 
 type fastFieldHook struct {
@@ -348,6 +348,86 @@ func (p *fieldProjection) CommitScalar(id ragel.FastFieldID, role ragel.Role, ra
 	return true
 }
 
+func (p *fieldProjection) CommitCompactScalar(
+	id ragel.FastFieldID, role ragel.Role,
+	rawStart, rawEnd int,
+	view ragel.GrammarView, alias bool, hasItem bool,
+	keyStart, keyEnd int,
+	sc *ragel.CompactScalar, mask *[4]uint64,
+	winBest uint64, winEnd int32, winKnown bool,
+	words uint64, classes ragel.Class,
+	sketch ragel.DeferredSketch12,
+) bool {
+	if id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData || id.Part == plans.FlowOpaque ||
+		(id.Part == plans.FlowHeaderValue && id.PropRole == plans.HeaderTransferEncoding) {
+		return false
+	}
+	if (id.Part == plans.FlowCookieValue || id.Part == plans.FlowCookieName && id.Bare) && !hasItem {
+		return false
+	}
+	if (id.Part != plans.FlowBody && role == flowWire) || role == 0 {
+		return false
+	}
+	var kind uint8
+	var boolean bool
+	if sc.AdmitKind != 0 {
+		kind = sc.AdmitKind - 1
+		boolean = sc.Forms&fieldplan.ScalarBoolean != 0
+	} else {
+		var ok bool
+		kind, boolean, ok = projector.ClassifyCompactScalar(sc, words, classes)
+		if !ok {
+			return false
+		}
+	}
+	w := p.fast.ws
+	canDelay := w.context.builder == nil && w.context.route == nil && !w.context.telemetry.active
+	vec := &p.fast.scalarVec
+	clear(vec[:16])
+	vec[DimHeadTailDiverge] = 0
+	vec[Dim2xSuppressCleanStruct] = 0
+	if p.fast.scalarSpecDirty {
+		clear(vec[TransitionDimStart : SketchDimStart+SketchDimCount])
+		p.fast.scalarSpecDirty = false
+	}
+	if !projector.WriteCompactScalar((*[128]float32)(vec), sc, kind, boolean, canDelay) {
+		return false
+	}
+	if !canDelay && sketch.Matches(false) {
+		sketch.Write((*[SketchDimCount]float32)(vec[SketchDimStart:SketchDimStart+SketchDimCount]), false)
+	}
+	if !canDelay || sc.Width < 3 {
+		p.fast.scalarSpecDirty = true
+	}
+	c := &p.coverage
+	c.fields++
+	c.views++
+	c.projected++
+	w.emitSt.proto.observeFastCookie(id, hasItem)
+	if id.Part == plans.FlowJSONName || id.Part == plans.FlowJSONString || id.Part == plans.FlowJSONLiteral || (id.Part == plans.FlowOpaque && w.emitSt.proto.jsonSeen) {
+		raw := clampRawSlice(w.emitReq, rawStart, rawEnd)
+		if (w.emitLim.MaxRegions == 0 || len(w.frame.batch.slots) < w.emitLim.MaxRegions) &&
+			(w.emitLim.MaxBytes == 0 || w.budget.used+len(raw) <= w.emitLim.MaxBytes) {
+			w.emitSt.proto.observeJSONField(id.Part, int(id.Parent), id.ScopeID, id.ScopeTag, id.ScopeDepth, unsafe.String(unsafe.SliceData(raw), len(raw)), mask, &w.jsonKeys)
+		}
+	}
+	markHit := id.Part == plans.FlowHeaderValue && plans.HeaderAnomalyMarkHit(id.PropRole, id.ValMask, *mask)
+	if !alias && (view == ragel.PercentView || view == ragel.FormView) && mask[0]&1 != 0 && w.context.active {
+		if id.Part == plans.FlowQueryValue || id.Part == plans.FlowTarget || id.Part == plans.FlowFormValue {
+			loc := LocQuery
+			if id.Part == plans.FlowTarget {
+				loc = LocPath
+			} else if id.Part == plans.FlowFormValue {
+				loc = LocBody
+			}
+			w.context.signalIndex, w.context.signalLoc = len(w.frame.batch.slots), loc
+			w.context.flags |= HTTPEncodedNUL
+		}
+	}
+	w.emitFastScalarCompact(id, rawStart, rawEnd, keyStart, keyEnd, winBest, winEnd, winKnown, vec, canDelay, sc, sketch, kind == uint8(fielddecision.ScalarNumber), &p.fast.scalarSpecDirty, markHit, mask)
+	return true
+}
+
 func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role, rawStart, rawEnd int, view ragel.GrammarView, alias bool, hasItem bool, keyStart, keyEnd int, unclosed bool, imbalance int, win ragel.SyntaxWindow, stats *ragel.CompactZeroStats) bool {
 	if id.Part == plans.FlowPartHeader || id.Part == plans.FlowPartData || id.Part == plans.FlowOpaque ||
 		(id.Part == plans.FlowHeaderValue && id.PropRole == plans.HeaderTransferEncoding) {
@@ -392,6 +472,18 @@ func (p *fieldProjection) CommitZeroAction(id ragel.FastFieldID, role ragel.Role
 			d.NullBytes != 0 || d.EvasionUnicodeHits != 0 ||
 			d.HexUniEsc >= 5 || d.HTMLEntCount >= 6 || d.NormHighBytes >= 12 || d.NormTrim.LastByte == '#' {
 			return false
+		}
+		if d.HasAllowSlots && d.CaptureSlots[0] > 0 {
+			outerJSON := d.NormTrim.TrimLen >= 4 && d.Flag(pl.flags.morphOuterJSON)
+			if !outerJSON {
+				jsIdioms := int(d.CaptureSlots[0])
+				semis := int(d.NormPrefix[0])
+				semiComma := int(d.NormPrefix[1]) + int(d.CaptureSlots[1])
+				if (semis >= 1 && ((jsIdioms >= 1 && semiComma >= 5) || (float32(jsIdioms)*0.6 >= 2.4 && semiComma >= 4))) ||
+					(jsIdioms >= 2 && semiComma >= 8) {
+					return false
+				}
+			}
 		}
 	}
 	n := stats.BytesTotal
@@ -530,17 +622,13 @@ func compactMaskIntersects(a, b *[4]uint64) bool {
 
 func zeroWitnessAbsentCompact(st *ragel.CompactZeroStats, flags *payloadFlagIDs, classicalAndHexMask *[ragel.FlagWords]uint64, urlEncBytes int) bool {
 	n := st.BytesTotal
-	m := &st.RawByteMask
-	if n >= 4 && n <= 65536 && mayHaveGhostBits(*m) {
-		terms, bound := st.LiteralMask(projectionDocumentTerms.LiteralMask)
-		if m[3]&^uint64(0xf) != 0 || !bound || terms[0]&projectionEscapeLead != 0 {
-			return false
-		}
-		return !classicalCompact(st, n, m, flags, terms[0], bound, urlEncBytes)
-	}
 	if n < 6 {
 		return true
 	}
+	m := &st.RawByteMask
+	// All CompactZeroStats producers (PK_OUT_DROPPED/ZERO/B64_ZERO/DEC_ZERO)
+	// already proved C99 narrow.done && narrow.count == 0, so ghost-bit
+	// narrowing is provably absent. Only classical witnesses remain.
 	const (
 		binCtrl0 = uint64(0xffffffff) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
 		clsMask1 = (uint64(1) << ('c' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('s' - 64))
@@ -660,17 +748,25 @@ func classicalCompact(st *ragel.CompactZeroStats, n int, m *[4]uint64, flags *pa
 	if plan&checkPercentEncoded != 0 {
 		if urlEncBytes == 0 || (!possible(projectionPctMagic) && !st.Flag(flags.encodedLead)) {
 			plan &^= checkPercentEncoded
+		} else if d := st.Dec; d != nil && d.SingleLayerURL && !d.QueryPlusDecoded &&
+			!singleLayerPercentPossible(m, &d.NormByteMask, trim, &d.NormTrim, d.NormLen, d.URLDecodedUpper, st.Flag(flags.encodedLead)) {
+			plan &^= checkPercentEncoded
 		}
 	}
 	if plan&checkStructure != 0 && !hex && !possible(projectionStructLead) &&
 		!possible(projectionEscHex) &&
 		!(possible(projectionYAMLTag) && (maskHas(m, '.') || maskHas(m, '/') || (maskLetter(m, 's') && maskLetter(m, 'e')))) &&
 		!(possible(projectionPHPLead) && maskHas(m, '"')) &&
-		!(possible(projectionEscBreak) && maskHas(m, '.')) &&
-		!(possible(projectionEscQuote) && vecplan.QuoteEscapeRelevant(*m)) &&
+		!(maskHas(m, '.') && (possible(projectionEscBreak) || (possible(projectionEscQuote) && maskHas(m, '\n')))) &&
 		!st.Flag(flags.tupleLead) && !st.Flag(flags.xmlFQCN) {
-		xmlClass := maskHas(m, '<') && maskHas(m, '=') && possible(projectionXMLClass)
-		if !xmlClass {
+		xmlClass := maskHas(m, '<') && maskHas(m, '=') && (possible(projectionXMLClass) || (maskHas(m, '\\') && possible(projectionClassWord)))
+		quoteExtra := possible(projectionEscQuote) &&
+			((streamMarkerPossible(*m) && possible(projectionEscTab)) ||
+				(maskHas(m, 0x8c) && (maskHas(m, 0x93) || maskHas(m, 0xc2))) ||
+				(trim.LeadWS == 0 && (st.Flag(flags.binHeadLead) ||
+					(trim.FirstByte == 'H' && possible(projectionEscCR)) ||
+					(trim.FirstByte == 'X' && possible(projectionEscTab)))))
+		if !xmlClass && !quoteExtra {
 			plan &^= checkStructure
 		}
 	}
@@ -784,11 +880,16 @@ func classicalCompactDec(d *ragel.CompactDecZeroStats, n int, m *[4]uint64, flag
 		!possible(projectionEscHex) &&
 		!(possible(projectionYAMLTag) && (maskHas(m, '.') || maskHas(m, '/') || (maskLetter(m, 's') && maskLetter(m, 'e')))) &&
 		!(possible(projectionPHPLead) && maskHas(m, '"')) &&
-		!(possible(projectionEscBreak) && maskHas(m, '.')) &&
-		!(possible(projectionEscQuote) && vecplan.QuoteEscapeRelevant(*m)) &&
+		!(maskHas(m, '.') && (possible(projectionEscBreak) || (possible(projectionEscQuote) && maskHas(m, '\n')))) &&
 		!d.Flag(flags.tupleLead) && !d.Flag(flags.xmlFQCN) {
-		xmlClass := maskHas(m, '<') && maskHas(m, '=') && possible(projectionXMLClass)
-		if !xmlClass {
+		xmlClass := maskHas(m, '<') && maskHas(m, '=') && (possible(projectionXMLClass) || (maskHas(m, '\\') && possible(projectionClassWord)))
+		quoteExtra := possible(projectionEscQuote) &&
+			((streamMarkerPossible(*m) && possible(projectionEscTab)) ||
+				(maskHas(m, 0x8c) && (maskHas(m, 0x93) || maskHas(m, 0xc2))) ||
+				(trim.LeadWS == 0 && (d.Flag(flags.binHeadLead) ||
+					(trim.FirstByte == 'H' && possible(projectionEscCR)) ||
+					(trim.FirstByte == 'X' && possible(projectionEscTab)))))
+		if !xmlClass && !quoteExtra {
 			plan &^= checkStructure
 		}
 	}
@@ -1426,7 +1527,11 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		}
 		loc, locIdx, name = LocHeader, 3, hdrName
 	case plans.FlowQueryName:
-		if (rawMask != nil && rawMask[1]&(1<<('['-64)) != 0) || containsMIMEFoldASCII(raw, "%5b") {
+		if rawMask != nil {
+			if rawMask[1]&(1<<('['-64)) != 0 || (rawMask[0]&(1<<'%') != 0 && containsMIMEFoldASCII(raw, "%5b")) {
+				st.proto.queryHasBracket = true
+			}
+		} else if containsMIMEFoldASCII(raw, "%5b") {
 			st.proto.queryHasBracket = true
 		}
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
@@ -1438,7 +1543,8 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		loc, locIdx = LocQuery, 1
 		if int(id.Parent) == st.pendingKeyPar {
 			name = st.pendingKey
-			if eqFoldTrimJSONKey(name, "_method") || eqFoldTrimJSONKey(name, "method") {
+			if len(name) >= 6 && (name[0] == '_' || name[0]|32 == 'm' || name[0] <= ' ') &&
+				(eqFoldTrimJSONKey(name, "_method") || eqFoldTrimJSONKey(name, "method")) {
 				st.proto.queryOverrideCount++
 				if eqFoldTrimJSONKey(text, "delete") || eqFoldTrimJSONKey(text, "put") || eqFoldTrimJSONKey(text, "patch") {
 					st.proto.queryOverrideHit = true
@@ -1716,6 +1822,380 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 	}
 }
 
+func unpackCompactScalarWindow(winBest uint64, winEnd int32, winKnown bool) ragel.SyntaxWindow {
+	if !winKnown {
+		return ragel.SyntaxWindow{}
+	}
+	return ragel.SyntaxWindow{
+		Start: 0, End: int(winEnd),
+		Quotes: uint8(winBest), Brackets: uint8(winBest >> 8), Escapes: uint8(winBest >> 16), Operators: uint8(winBest >> 24),
+		Separators: uint8(winBest >> 32), Spaces: uint8(winBest >> 40), Controls: uint8(winBest >> 48), Punctuation: uint8(winBest >> 56),
+	}
+}
+
+func finishFastCompactScalarDelayed(v *PVec2x, sc *ragel.CompactScalar, sketch ragel.DeferredSketch12) {
+	if sketch.Matches(false) {
+		projector.FinishCompactScalarSpectrumOnly((*[128]float32)(v), sc)
+		sketch.Write((*[SketchDimCount]float32)(v[SketchDimStart:SketchDimStart+SketchDimCount]), false)
+	} else {
+		projector.FinishCompactScalarDelayed((*[128]float32)(v), sc)
+	}
+}
+
+func (w *HTTPRegionWorkspace) emitFastScalarCompact(
+	id ragel.FastFieldID,
+	rawStart, rawEnd, keyStart, keyEnd int,
+	winBest uint64, winEnd int32, winKnown bool,
+	v *PVec2x,
+	delayed bool,
+	sc *ragel.CompactScalar,
+	sketch ragel.DeferredSketch12,
+	isNumber bool,
+	specDirty *bool,
+	markHit bool,
+	rawMask *[4]uint64,
+) {
+	rawReq := w.emitReq
+	raw := clampRawSlice(rawReq, rawStart, rawEnd)
+	text := unsafe.String(unsafe.SliceData(raw), len(raw))
+	st := &w.emitSt
+
+	var (
+		loc       ParamLocation
+		locIdx    int
+		name      string
+		container uint8
+		isIdent   bool
+	)
+	switch id.Part {
+	case plans.FlowTarget:
+		st.proto.observeTargetWire(text, raw, rawMask)
+		if st.proto.request.depth == 0 && len(raw) > 0 {
+			st.proto.request.depth = 1
+		}
+		st.rawTarget = text
+		loc, locIdx, name = LocPath, 0, "_uri_path"
+	case plans.FlowHeaderValue:
+		hdrName := ""
+		if int(id.Parent) == st.pendingHeaderPar {
+			hdrName = st.pendingHeader
+		}
+		if isProtocolObservedHeaderRole(id.PropRole) {
+			st.proto.observeHeaderValue(id.PropRole, id.PropClass, hdrName, text, raw, rawMask, false, false, w.framing.UntrustedClientIPHeaders)
+		}
+		if markHit {
+			st.proto.request.anomaly = max(st.proto.request.anomaly, 0.55)
+		}
+		switch id.PropRole {
+		case plans.HeaderUserAgent:
+			st.proto.request.agent.present = true
+		case plans.HeaderTrust, plans.HeaderRoute, plans.HeaderHost:
+			if markHit {
+				st.proto.trust |= HTTPTrustSyntaxInjection
+				st.proto.request.anomaly = max(st.proto.request.anomaly, 0.85)
+			}
+		}
+		if isDroppedTransportHeaderRole(id.PropRole) {
+			return
+		}
+		loc, locIdx, name = LocHeader, 3, hdrName
+	case plans.FlowQueryName:
+		if rawMask != nil {
+			if rawMask[1]&(1<<('['-64)) != 0 || (rawMask[0]&(1<<'%') != 0 && containsMIMEFoldASCII(raw, "%5b")) {
+				st.proto.queryHasBracket = true
+			}
+		} else if containsMIMEFoldASCII(raw, "%5b") {
+			st.proto.queryHasBracket = true
+		}
+		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
+		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
+		loc, locIdx, name = LocQuery, 1, text
+		isIdent = !id.Bare
+	case plans.FlowQueryValue:
+		st.proto.queryValueCount++
+		loc, locIdx = LocQuery, 1
+		if int(id.Parent) == st.pendingKeyPar {
+			name = st.pendingKey
+			if len(name) >= 6 && (name[0] == '_' || name[0]|32 == 'm' || name[0] <= ' ') &&
+				(eqFoldTrimJSONKey(name, "_method") || eqFoldTrimJSONKey(name, "method")) {
+				st.proto.queryOverrideCount++
+				if eqFoldTrimJSONKey(text, "delete") || eqFoldTrimJSONKey(text, "put") || eqFoldTrimJSONKey(text, "patch") {
+					st.proto.queryOverrideHit = true
+				}
+			}
+		}
+	case plans.FlowCookieName:
+		st.pendingKey, st.pendingKeyPar, st.pendingKeyBad = text, int(id.Parent), false
+		loc, locIdx, name = LocCookie, 4, text
+		isIdent = !id.Bare
+	case plans.FlowCookieValue:
+		loc, locIdx = LocCookie, 4
+		if int(id.Parent) == st.pendingKeyPar {
+			name = st.pendingKey
+		}
+	case plans.FlowFormName:
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
+		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
+		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
+		loc, locIdx, name, container = LocBody, 2, text, httpForm
+		isIdent = !id.Bare
+	case plans.FlowFormValue:
+		st.proto.bodyValueCount++
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
+		loc, locIdx, container = LocBody, 2, httpForm
+		if int(id.Parent) == st.pendingKeyPar {
+			name = st.pendingKey
+		}
+	case plans.FlowJSONName:
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
+		loc, locIdx, name, container = LocBody, 2, text, httpJSON
+		isIdent = !id.Bare
+	case plans.FlowJSONString, plans.FlowJSONLiteral:
+		st.proto.bodyValueCount++
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
+		loc, locIdx, container = LocBody, 2, httpJSON
+		if keyEnd > 0 && keyStart >= 0 && keyStart <= keyEnd && keyEnd <= rawStart {
+			name = unsafe.String(unsafe.SliceData(rawReq[keyStart:keyEnd]), keyEnd-keyStart)
+		}
+	case plans.FlowPartHeader, plans.FlowPartData:
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
+		st.proto.request.upload = true
+		st.proto.request.bodyUpload = true
+		loc, locIdx, name, container = LocBody, 2, st.pendingPart, httpMultipart
+	case plans.FlowBody, plans.FlowOpaque:
+		if id.Part == plans.FlowBody {
+			st.proto.bodyValueCount++
+		}
+		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
+		loc, locIdx, name = LocBody, 2, "_body"
+	default:
+		return
+	}
+
+	b := &w.frame.batch
+	if w.emitLim.MaxRegions > 0 && len(b.slots) >= w.emitLim.MaxRegions {
+		b.stats.mark(HTTPFieldLimit)
+		return
+	}
+	if w.emitLim.MaxBytes > 0 && w.budget.used+len(raw) > w.emitLim.MaxBytes {
+		b.stats.mark(HTTPPayloadLimit)
+		return
+	}
+
+	idx := len(b.slots)
+	b.slots = append(b.slots, httpParamRef{loc: loc, name: name, value: text})
+	if id.Part == plans.FlowQueryValue {
+		if w.context.screen {
+			w.queryHPP.record(name, text, idx, b.slots)
+		}
+	} else if id.Part == plans.FlowFormValue {
+		st.hasFormValue = true
+		if w.context.screen {
+			w.formHPP.record(name, text, idx, b.slots)
+		}
+	} else if id.Part == plans.FlowCookieValue && w.context.screen && len(name) > 0 && len(text) > 0 {
+		w.cookieHPP.recordCookie(name, text, idx, b.slots)
+	}
+	if w.context.screen && st.pendingKeyBad && int(id.Parent) == st.pendingKeyPar &&
+		(id.Part == plans.FlowQueryValue || id.Part == plans.FlowFormValue) &&
+		len(name) > 0 && len(text) > 0 && len(name)+1+len(text) <= 512 && !w.context.telemetry.active && !w.context.securityReport.active {
+		if beh, tr := proveSplitAssignmentPair(name, text, id.Part == plans.FlowFormValue); beh != 0 {
+			w.recordFieldProofFacts(idx, loc, beh, tr)
+		}
+	}
+	if w.work != nil {
+		b.rawSlices = append(b.rawSlices, raw)
+	}
+	m := w.views.appendFast(len(raw), container, isIdent, false, 0)
+	if container == httpJSON {
+		m.scope = int(id.ScopeID)
+		m.depth = int(id.ScopeDepth)
+	}
+	if w.views.short != nil {
+		if idx < httpShortGroupLimit {
+			w.short.refs = b.slots
+		} else {
+			w.spillShortGroups(b.slots)
+		}
+	} else if w.views.useLarge {
+		w.views.large.refs = b.slots
+	}
+	w.budget.used += len(raw)
+
+	if isIdent {
+		st.hasIdentifiers = true
+		w.totals.identifiers++
+		w.totals.identifierBytes += len(raw)
+		if isNumber {
+			m.shape, m.fit = DimNumericPurity+1, 1
+		} else {
+			var shape uint8
+			var fit float32
+			if x := v[DimNumericPurity]; x > fit {
+				fit, shape = x, DimNumericPurity+1
+			}
+			if x := v[DimAlphaIdentPurity]; x > fit {
+				fit, shape = x, DimAlphaIdentPurity+1
+			}
+			if x := v[DimHashLike]; x > fit {
+				fit, shape = x, DimHashLike+1
+			}
+			if x := v[DimB64JWTLike]; x > fit {
+				fit, shape = x, DimB64JWTLike+1
+			}
+			if x := v[DimNaturalTextLike]; x > fit {
+				fit, shape = x, DimNaturalTextLike+1
+			}
+			m.shape, m.fit = shape, fit
+		}
+		m.risk = 0
+		const score float32 = .01
+		w.peak[locIdx] = max(w.peak[locIdx], score)
+		if w.canSparseSkip() {
+			w.zeroSignalSkipped++
+			w.zeroSignalBytes += len(raw)
+			return
+		}
+		if slot, ok := w.identifiers.top.Offer(idx, score); ok {
+			if slot == len(w.identifiers.fields) {
+				w.identifiers.fields = append(w.identifiers.fields, identifierSlot{})
+			}
+			if delayed {
+				skOff, skLen, _ := sketch.KeyRef()
+				if sketch.Matches(false) && skLen == 0 {
+					finishFastCompactScalarDelayed(v, sc, sketch)
+					*specDirty = true
+					if slot < len(w.fastIdentLate) {
+						w.fastIdentLate[slot].active = false
+					}
+				} else {
+					setFastDelayedSlot(&w.fastIdentLate, slot, fastDelayedSlot{
+						channels:  sc.Channels,
+						scSketch:  sc.Sketch,
+						zeroIdx:   -1,
+						valSlot:   -1,
+						sketchOff: skOff,
+						sketchLen: skLen,
+						width:     uint16(sc.Width),
+						active:    true,
+						scalar:    true,
+					})
+				}
+			} else if slot < len(w.fastIdentLate) {
+				w.fastIdentLate[slot].active = false
+			}
+			copy(w.identifiers.fields[slot].prefix[:], v[:88])
+			w.identifiers.fields[slot].window = unpackCompactScalarWindow(winBest, winEnd, winKnown)
+		}
+		return
+	}
+
+	w.totals.observeScalarAt(&w.views, idx, locIdx, loc, name, v, isNumber)
+	var score float32
+	if r := w.ranker; r != nil && len(r.trees) > 0 {
+		if isNumber && len(raw) <= maxPendingDecimal && r.zeroSignalFast {
+			score = r.decimalScores[len(raw)]
+		} else if delayed {
+			if prob, ok := r.tryBandRankFiltered(v[:88], true, r.scalarBands); ok {
+				score = prob * prob
+			} else {
+				if !r.canDeferSpectrum(v[:88]) {
+					finishFastCompactScalarDelayed(v, sc, sketch)
+					*specDirty = true
+					delayed = false
+				}
+				p := r.fullProbability(v[:88])
+				score = p * p
+			}
+		} else if prob, ok := r.tryBandRankFiltered(v[:88], false, r.scalarBands); ok {
+			score = prob * prob
+		} else {
+			p := r.fullProbability(v[:88])
+			score = p * p
+		}
+	}
+
+	w.peak[locIdx] = max(w.peak[locIdx], score)
+	win := unpackCompactScalarWindow(winBest, winEnd, winKnown)
+	if w.canSparseSkip() && score < minHTTPValueRank && isCleanSparseZeroVector(v, id.Part, id.PropRole, false, markHit) {
+		w.recordSparseZeroValue(loc, len(raw), m.shape, m.fit, v, win)
+		return
+	}
+	if w.collectGlobal {
+		if locIdx == 4 {
+			w.activeCookieValues++
+		}
+		w.aggregate.shape.observeScalarAt(v, win, w.values.globalPeaks)
+	}
+	if w.context.active {
+		if w.context.builder != nil || w.context.route != nil || w.context.telemetry.active {
+			if w.context.builder != nil || w.context.route != nil {
+				w.views.coldDirty = true
+			}
+			w.context.fieldAt(idx, b.slots[idx], m, v, score, nil)
+		} else if w.context.screen && score >= minHTTPValueRank {
+			w.context.conflict = true
+		}
+	}
+	slot, kept := w.top.Offer(idx, score)
+	if kept {
+		w.keptValues++
+		if score < w.worstValueScore {
+			w.worstValueScore = score
+		}
+		if slot == len(w.prefixes) {
+			w.prefixes = append(w.prefixes, [88]float32{})
+		}
+		valSlot := -1
+		if w.values.active {
+			valSlot = w.values.reserve(slot, 0)
+		}
+		if delayed {
+			skOff, skLen, _ := sketch.KeyRef()
+			if sketch.Matches(false) && skLen == 0 {
+				finishFastCompactScalarDelayed(v, sc, sketch)
+				*specDirty = true
+				if slot < len(w.fastTopLate) {
+					w.fastTopLate[slot].active = false
+				}
+			} else {
+				setFastDelayedSlot(&w.fastTopLate, slot, fastDelayedSlot{
+					channels:  sc.Channels,
+					scSketch:  sc.Sketch,
+					zeroIdx:   -1,
+					valSlot:   int32(valSlot),
+					sketchOff: skOff,
+					sketchLen: skLen,
+					width:     uint16(sc.Width),
+					active:    true,
+					scalar:    true,
+				})
+			}
+		} else if slot < len(w.fastTopLate) {
+			w.fastTopLate[slot].active = false
+		}
+		copy(w.prefixes[slot][:], v[:88])
+		if w.collectWindows {
+			if slot == len(w.windows) {
+				w.windows = append(w.windows, win)
+			} else {
+				w.windows[slot] = win
+			}
+		}
+		if valSlot >= 0 {
+			dst := &w.values.slots[valSlot]
+			*dst = httpValueSlot{}
+			valueOrigin{
+				location: uint8(locIdx),
+				form:     container == httpForm,
+				json:     container == httpJSON,
+				nonempty: len(raw) > 0,
+				kind:     valueScalar,
+			}.project(&dst.vector, (*[DimValuePath]float32)(v[:DimValuePath]), nil, nil)
+		}
+	}
+}
+
 func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 	id ragel.FastFieldID,
 	rawStart, rawEnd, keyStart, keyEnd int,
@@ -1786,7 +2266,11 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		}
 		loc, locIdx, name = LocHeader, 3, hdrName
 	case plans.FlowQueryName:
-		if (rawMask != nil && rawMask[1]&(1<<('['-64)) != 0) || containsMIMEFoldASCII(raw, "%5b") {
+		if rawMask != nil {
+			if rawMask[1]&(1<<('['-64)) != 0 || (rawMask[0]&(1<<'%') != 0 && containsMIMEFoldASCII(raw, "%5b")) {
+				st.proto.queryHasBracket = true
+			}
+		} else if containsMIMEFoldASCII(raw, "%5b") {
 			st.proto.queryHasBracket = true
 		}
 		st.pendingKey, st.pendingKeyPar = text, int(id.Parent)
@@ -1798,7 +2282,8 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		loc, locIdx = LocQuery, 1
 		if int(id.Parent) == st.pendingKeyPar {
 			name = st.pendingKey
-			if eqFoldTrimJSONKey(name, "_method") || eqFoldTrimJSONKey(name, "method") {
+			if len(name) >= 6 && (name[0] == '_' || name[0]|32 == 'm' || name[0] <= ' ') &&
+				(eqFoldTrimJSONKey(name, "_method") || eqFoldTrimJSONKey(name, "method")) {
 				st.proto.queryOverrideCount++
 				if eqFoldTrimJSONKey(text, "delete") || eqFoldTrimJSONKey(text, "put") || eqFoldTrimJSONKey(text, "patch") {
 					st.proto.queryOverrideHit = true

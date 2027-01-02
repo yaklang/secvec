@@ -316,6 +316,9 @@ func browserFieldCandidate(b []byte, m *[4]uint64) bool {
 	if !isASCIIAlphaByte(b[0]) && b[0] != '$' && b[0] != '_' && b[0] != '(' {
 		return false
 	}
+	if m[0]&(1<<'\n'|1<<'\r') == 0 && (b[0]|32) == 'h' && (sliceHasPrefixASCII(b, "https://") || sliceHasPrefixASCII(b, "http://")) {
+		return false
+	}
 	return m[0]&(1<<'('|1<<'=') != 0 && (m[0]&(1<<'<'|1<<'.'|1<<'"'|1<<'\'') != 0 || maskHas(m, 0x60)) || mayFallbackRawBrowserGadget(b)
 }
 

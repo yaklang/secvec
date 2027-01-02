@@ -350,7 +350,8 @@ func morphemeTransferExact(buf []byte, st *ragel.StreamStats) bool {
 }
 
 func hasPctLineBreakBytes(buf []byte) bool {
-	for i := 0; i+2 < len(buf); i++ {
+	n := len(buf)
+	for i := 0; i+2 < n; i++ {
 		if buf[i] != '%' {
 			continue
 		}
@@ -359,14 +360,82 @@ func hasPctLineBreakBytes(buf []byte) bool {
 		if b1 == '0' && (b2 == 'a' || b2 == 'd') {
 			return true
 		}
-		// Double-encoded (%250a / %250d), %u000a / %u000d, overlong %c0%8a / %c0%8d,
-		// or UTF-8 line/paragraph separators (%e2%80%a8 / %e2%80%a9) / fullwidth %ef%bc.
-		if (b1 == '2' && b2 == '5') || b1 == 'u' ||
-			(b1 == 'c' && b2 == '0') || (b1 == 'e' && (b2 == '2' || b2 == 'f')) {
+		// Double-encoded (%250a / %250d / %2525 / %25c0 / %25e2 / %25u), %u000a / %u000d,
+		// overlong %c0%8a / %c0%8d, or UTF-8 line/paragraph separators (%e2%80%a8 / %e2%80%a9).
+		if b1 == '2' && b2 == '5' && i+4 < n {
+			c1, c2 := buf[i+3]|0x20, buf[i+4]|0x20
+			if (c1 == '0' && (c2 == 'a' || c2 == 'd')) || (c1 == '2' && c2 == '5') ||
+				(c1 == 'c' && c2 == '0') || (c1 == 'e' && c2 == '2') || c1 == 'u' {
+				return true
+			}
+		}
+		if b1 == 'u' && i+5 < n && buf[i+2] == '0' && buf[i+3] == '0' && buf[i+4] == '0' {
+			c := buf[i+5] | 0x20
+			if c == 'a' || c == 'd' {
+				return true
+			}
+		}
+		if b1 == 'c' && b2 == '0' && i+5 < n && buf[i+3] == '%' && buf[i+4] == '8' {
+			c := buf[i+5] | 0x20
+			if c == 'a' || c == 'd' {
+				return true
+			}
+		}
+		if b1 == 'e' && b2 == '2' && i+8 < n &&
+			buf[i+3] == '%' && buf[i+4] == '8' && buf[i+5] == '0' &&
+			buf[i+6] == '%' && (buf[i+7]|0x20) == 'a' && (buf[i+8] == '8' || buf[i+8] == '9') {
 			return true
 		}
 	}
 	return false
+}
+
+// hasBindingRedirectCue verifies in O(1) that the percent-encoded assignment value
+// after '=' in a bindingShape(st) URL can decode to a protocol-relative authority
+// ("//" / "/\" / "\/" / "\\") required by routeReference (r.relative == true).
+func hasBindingRedirectCue(buf []byte) bool {
+	eq := findByte(buf, '=')
+	if eq < 0 {
+		// Encoded '=' (%3d/%3D) falls back to workspace.
+		return containsMIMEFoldASCII(buf, "%3d")
+	}
+	if eq+2 >= len(buf) {
+		return false
+	}
+	val := buf[eq+1:]
+	var first [2]byte
+	got := 0
+	for i := 0; i < len(val) && got < 2; {
+		b := val[i]
+		if b == '%' && i+2 < len(val) {
+			hi, ok1 := morphemeHexNibble(val[i+1])
+			lo, ok2 := morphemeHexNibble(val[i+2])
+			if ok1 && ok2 {
+				d := (hi << 4) | lo
+				if d == '%' || d >= 0x80 {
+					return true
+				}
+				i += 3
+				if d == ' ' || d == '\t' || d == '\r' || d == '\n' {
+					continue
+				}
+				first[got] = d
+				got++
+				continue
+			}
+		}
+		if b == '+' || b == ' ' || b == '\t' {
+			i++
+			continue
+		}
+		if b >= 0x80 {
+			return true
+		}
+		first[got] = b
+		got++
+		i++
+	}
+	return got == 2 && (first[0] == '/' || first[0] == '\\') && (first[1] == '/' || first[1] == '\\')
 }
 
 func hasJSONLineBreakBytes(buf []byte) bool {
@@ -525,7 +594,8 @@ func computeMorphemeGate(n int, st *ragel.StreamStats) morphemeGateCompact {
 		(mask&sepNoAmp != 0 || ampEligible || hi&(1<<('|'-64)) != 0 || cmdSlashShape(st))) ||
 		attachedShape(t, m) || (hasDec && attachedShape(nt, nm)) ||
 		(mask&(1<<'#') != 0 && spaces >= 2 && mask&(1<<'\r'|1<<'\n') == 0 && st.RawMaxBracketNest == 0)
-	isHTTPURL := (t.FirstByte|0x20 == 'h') && m[0]&(1<<':'|1<<'/') == (1<<':'|1<<'/')
+	isHTTPURL := ((t.FirstByte|0x20 == 'h') && m[0]&(1<<':'|1<<'/') == (1<<':'|1<<'/')) ||
+		(hasDec && st.SingleLayerURL && (nt.FirstByte|0x20 == 'h') && nm[0]&(1<<':'|1<<'/') == (1<<':'|1<<'/'))
 	g.shell = dispatch ||
 		(mask&(1<<'$'|1<<'(') == (1<<'$' | 1<<'(')) ||
 		(hi&(1<<('`'-64)) != 0) ||
@@ -594,11 +664,30 @@ func computeMorphemeGate(n int, st *ragel.StreamStats) morphemeGateCompact {
 	g.mapping = n <= 3*morpheme.MaxLayoutBytes && (mappingTrack(t, m, m[1]&(1<<('\\'-64)) != 0) || (hasDec && mappingTrack(nt, nm, false)))
 	g.markup = morphemeQualifiedMarkupRaw(n, t, m) || (mask&(1<<'<'|1<<'>') == (1<<'<'|1<<'>') && mask&(1<<'!'|1<<'?') != 0)
 	g.tagged = n <= 3*morpheme.MaxLayoutBytes && (taggedShape(m) || (hasDec && taggedShape(nm)))
+	if g.tagged && !evasionWide && m[1]&(1<<('\\'-64)) == 0 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 && (m[0]&(1<<'%') == 0 || st.SingleLayerURL) {
+		low1 := hi | ((hi & 0x07fffffe) << 32)
+		const jsFuncLetters = (uint64(1) << ('j' - 64)) | (uint64(1) << ('s' - 64)) | (uint64(1) << ('f' - 64)) |
+			(uint64(1) << ('u' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('c' - 64)) |
+			(uint64(1) << ('t' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('o' - 64))
+		if low1&jsFuncLetters != jsFuncLetters {
+			g.tagged = false
+		}
+	}
 	normTransformed := st.EvasionUnicodeHits > 0 || st.LatinFoldHits > 0
 	g.memberWrite = (!isHTTPURL && memberPathTrack(t, m, st.Spaces, evasionWide && st.HighBytes > 0, normTransformed)) ||
 		(hasDec && !isHTTPURL && memberPathTrack(nt, nm, st.NormSpaces, evasionWide && st.NormHighBytes > 0, normTransformed)) ||
 		(t.FirstByte == '{' && t.LastByte == '}' && mask&(1<<'"'|1<<':') == (1<<'"'|1<<':'))
 	g.prop = propertyShape(st)
+	if (g.memberWrite || g.prop) && !evasionWide && m[1]&(1<<('\\'-64)) == 0 && st.HexUniEsc == 0 && st.HTMLEntCount == 0 && m[0]&(1<<'%') == 0 {
+		low1 := hi | ((hi & 0x07fffffe) << 32)
+		const protoLetters = (uint64(1) << ('p' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('t' - 64))
+		const ctorLetters = (uint64(1) << ('c' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('s' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('u' - 64))
+		const clsLetters = (uint64(1) << ('c' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('a' - 64)) | (uint64(1) << ('s' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('r' - 64))
+		if low1&protoLetters != protoLetters && low1&ctorLetters != ctorLetters && low1&clsLetters != clsLetters {
+			g.memberWrite = false
+			g.prop = false
+		}
+	}
 	const lineParts = 1<<':' | 1<<'/' | 1<<'.' | 1<<'<' | 1<<'>' | 1<<';' | 1<<'='
 	g.linePair = n <= 3*morpheme.MaxTransferToken &&
 		((m[0]&(1<<'%') != 0 && mask&lineParts == lineParts) ||
@@ -779,21 +868,44 @@ func evalMorphemeIsland(c *ragel.ActionCtx, s *morphemeStreamState) {
 
 	// Structural lamps using finalized raw + decoded StreamStats (PostDecodeEOF).
 	counted := g.counted
-	mapping := g.mapping || (n <= 3*morpheme.MaxLayoutBytes && c.Flag(s.spec.flags.ssTrigUpload))
+	comb0 := m[0] | st.NormByteMask[0]
+	mapping := g.mapping || (n <= 3*morpheme.MaxLayoutBytes && c.Flag(s.spec.flags.ssTrigUpload) &&
+		(comb0&(1<<' '|1<<'\t'|1<<'='|1<<'<'|1<<'\n'|1<<'+') != 0 || hasPct || hasBackslash) &&
+		comb0&(1<<'.'|1<<'/'|1<<':') != 0)
 	markup := lit.Has(LampStylesheetXML) || g.markup
-	tagged := n <= 3*morpheme.MaxLayoutBytes && (lit.Has(LampTaggedCall) || g.tagged)
 	const evasionLead3 uint64 = (1 << (0xc2 & 63)) | (1 << (0xc3 & 63)) | (1 << (0xe2 & 63)) | (1 << (0xe3 & 63)) | (1 << (0xef & 63))
 	evasionWide := (st.HighBytes > 0 || (st.HasDecoded && st.NormHighBytes > 0)) &&
 		(!st.ValidUTF8 || (st.HasDecoded && !st.NormValidUTF8) || st.EvasionUnicodeHits > 0 || st.LatinFoldHits > 0 ||
 			((m[3]|st.NormByteMask[3])&evasionLead3) != 0)
-	hasMemberCue := hasMemberWriteCueSlice(buf) || evasionWide || hasBackslash || st.HexUniEsc > 0 || st.HTMLEntCount > 0
-	if !hasMemberCue && hasPct && n <= 4096 {
-		var dec [4096]byte
-		k := unescapePctFormInto(dec[:], buf)
-		hasMemberCue = hasMemberWriteCueSlice(dec[:k])
+	comb1 := m[1]
+	if st.HasDecoded && st.NormLen > 0 {
+		comb1 |= st.NormByteMask[1]
 	}
-	memberWrite := lit.Has(LampMemberWrite) && g.memberWrite && hasMemberCue
-	prop := g.prop && hasMemberCue
+	singleLayerKnown := !evasionWide && !hasBackslash && st.HexUniEsc == 0 && st.HTMLEntCount == 0 && (!hasPct || st.SingleLayerURL)
+	tagged := n <= 3*morpheme.MaxLayoutBytes && (g.tagged || (lit.Has(LampTaggedCall) && (comb0&(1<<'!') != 0 || !singleLayerKnown)))
+	if tagged && singleLayerKnown {
+		low1 := comb1 | ((comb1 & 0x07fffffe) << 32)
+		const jsFuncLetters = (uint64(1) << ('j' - 64)) | (uint64(1) << ('s' - 64)) | (uint64(1) << ('f' - 64)) |
+			(uint64(1) << ('u' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('c' - 64)) |
+			(uint64(1) << ('t' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('o' - 64))
+		if comb0&(1<<'!') == 0 || low1&jsFuncLetters != jsFuncLetters {
+			tagged = false
+		}
+	}
+	if !tagged && comb1&(1<<('`'-64)) == 0 && singleLayerKnown {
+		lit &^= LampBit(LampTaggedCall)
+	}
+	var memberWrite, prop bool
+	if (lit.Has(LampMemberWrite) && g.memberWrite) || g.prop {
+		hasMemberCue := hasMemberWriteCueSlice(buf) || evasionWide || hasBackslash || st.HexUniEsc > 0 || st.HTMLEntCount > 0
+		if !hasMemberCue && hasPct && n <= 4096 {
+			var dec [4096]byte
+			k := unescapePctFormInto(dec[:], buf)
+			hasMemberCue = hasMemberWriteCueSlice(dec[:k])
+		}
+		memberWrite = lit.Has(LampMemberWrite) && g.memberWrite && hasMemberCue
+		prop = g.prop && hasMemberCue
+	}
 	if !memberWrite && !prop {
 		lit &^= LampBit(LampMemberWrite)
 	}
@@ -804,7 +916,7 @@ func evalMorphemeIsland(c *ragel.ActionCtx, s *morphemeStreamState) {
 	// Trust L1's exact 2-byte template transitions ({{, {%, ${, #{, %{, <%, <#).
 	interp := lit.HasAny(LampBit(LampTemplateTag)|LampBit(LampTemplateExpr)) || morphemeInterpolationRaw(n, t, m)
 	linePair := morphemeLinePairExact(buf, st)
-	binding := g.binding
+	binding := g.binding && hasBindingRedirectCue(buf)
 	message := g.message
 	escaped := g.escaped
 	networkFile := g.networkFile
