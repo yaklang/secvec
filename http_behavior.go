@@ -67,7 +67,15 @@ const (
 	// conflicts inside a field record. It is observation-only.
 	HTTPBehaviorEmbeddedSmuggling
 
-	httpBehaviorMax = HTTPBehaviorEmbeddedSmuggling
+	// HTTPBehaviorPromptInjection identifies instruction-override, role-delimiter
+	// spoofing, system-prompt extraction, or agent-tool hijack payloads across any field.
+	HTTPBehaviorPromptInjection
+
+	// HTTPBehaviorDLPSecretPII identifies format- and checksum-verified private keys,
+	// live API/cloud secrets, cleartext credential DSNs, or regulated PII records.
+	HTTPBehaviorDLPSecretPII
+
+	httpBehaviorMax = HTTPBehaviorDLPSecretPII
 )
 
 // MaxHTTPBehavior returns the highest defined HTTPBehavior ordinal for closed-schema telemetry.
@@ -133,6 +141,10 @@ func (p scalarProof) behavior() HTTPBehavior {
 		return HTTPBehaviorExternalEntity
 	case ClassHTTPSmuggling:
 		return HTTPBehaviorEmbeddedSmuggling
+	case ClassPromptInjection:
+		return HTTPBehaviorPromptInjection
+	case ClassDLPSecretPII:
+		return HTTPBehaviorDLPSecretPII
 	}
 	return 0
 }

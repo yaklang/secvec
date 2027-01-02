@@ -688,6 +688,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	})
 	m.registerShortShellTailDFA(b)
 	registerColdProofRules(b, m.spec)
+	registerDLPPIRules(b, m.spec)
 
 	// 1. Declarative prefix/suffix/next-set rules
 	b.PrefixFlag(ragel.PrefixSOI, false, f.mdSOIPipeOrH1, "|", "# ")

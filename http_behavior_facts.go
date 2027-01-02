@@ -47,6 +47,10 @@ func scalarBehToHTTP(code int32) HTTPBehavior {
 		return HTTPBehaviorHPP
 	case scalarBehEmbeddedSmuggling:
 		return HTTPBehaviorEmbeddedSmuggling
+	case scalarBehPromptInjection:
+		return HTTPBehaviorPromptInjection
+	case scalarBehDLPSecretPII:
+		return HTTPBehaviorDLPSecretPII
 	}
 	return 0
 }
@@ -62,7 +66,8 @@ func httpBehaviorTier(kind HTTPBehavior, basis HTTPBehaviorBasis) uint8 {
 		return 4
 	}
 	switch kind {
-	case HTTPBehaviorCallback, HTTPBehaviorJSONParser, HTTPBehaviorFileUpload, HTTPBehaviorHPP, HTTPBehaviorEmbeddedSmuggling:
+	case HTTPBehaviorCallback, HTTPBehaviorJSONParser, HTTPBehaviorFileUpload, HTTPBehaviorHPP, HTTPBehaviorEmbeddedSmuggling,
+		HTTPBehaviorPromptInjection, HTTPBehaviorDLPSecretPII:
 		return 1
 	case HTTPBehaviorSQL, HTTPBehaviorTemplateProbe, HTTPBehaviorTrustHeaderPoison, HTTPBehaviorPromptDirective:
 		return 2
@@ -81,7 +86,8 @@ func (w *HTTPRegionWorkspace) recordFieldProofFacts(index int, loc ParamLocation
 			break
 		}
 		fallthrough
-	case HTTPBehaviorEmbeddedSmuggling, HTTPBehaviorJSONParser, HTTPBehaviorFileUpload, HTTPBehaviorHPP:
+	case HTTPBehaviorEmbeddedSmuggling, HTTPBehaviorJSONParser, HTTPBehaviorFileUpload, HTTPBehaviorHPP,
+		HTTPBehaviorPromptInjection, HTTPBehaviorDLPSecretPII:
 		if w.context.fieldHint.Kind == 0 || httpBehaviorTier(beh, HTTPBasisUnknown) > httpBehaviorTier(w.context.fieldHint.Kind, HTTPBasisUnknown) {
 			w.context.fieldHint = HTTPBehaviorEvidence{Kind: beh, Track: tr, Index: index, Location: loc}
 		}
@@ -113,6 +119,41 @@ func (w *HTTPRegionWorkspace) recordDirectBehavior(index int, loc ParamLocation,
 
 func behaviorScalarVec(v *PVec2x) bool {
 	return v[Dim2xSuppressSourceCode] == 0 && v[Dim2xSuppressArticleHTML] == 0 && v[Dim2xSuppressMinifiedJS] == 0
+}
+
+func isStandardTransportHeaderForDLP(name string) bool {
+	nb := unsafeStrBytes(name)
+	switch len(nb) {
+	case 0:
+		return true
+	case 4:
+		return eqFoldASCII(nb, "host") || eqFoldASCII(nb, "etag")
+	case 6:
+		return eqFoldASCII(nb, "cookie") || eqFoldASCII(nb, "origin") || eqFoldASCII(nb, "accept") || eqFoldASCII(nb, "pragma")
+	case 7:
+		return eqFoldASCII(nb, "referer") || eqFoldASCII(nb, "api-key")
+	case 9:
+		return eqFoldASCII(nb, "x-api-key") || eqFoldASCII(nb, "sec-ch-ua")
+	case 10:
+		return eqFoldASCII(nb, "set-cookie") || eqFoldASCII(nb, "user-agent") || eqFoldASCII(nb, "connection")
+	case 12:
+		return eqFoldASCII(nb, "x-auth-token")
+	case 13:
+		return eqFoldASCII(nb, "authorization") || eqFoldASCII(nb, "cache-control") || eqFoldASCII(nb, "if-none-match")
+	case 14:
+		return eqFoldASCII(nb, "sec-fetch-site") || eqFoldASCII(nb, "sec-fetch-mode") || eqFoldASCII(nb, "sec-fetch-dest")
+	case 15:
+		return eqFoldASCII(nb, "accept-language") || eqFoldASCII(nb, "accept-encoding")
+	case 16:
+		return eqFoldASCII(nb, "sec-ch-ua-mobile")
+	case 17:
+		return eqFoldASCII(nb, "if-modified-since")
+	case 18:
+		return eqFoldASCII(nb, "sec-ch-ua-platform")
+	case 19:
+		return eqFoldASCII(nb, "proxy-authorization")
+	}
+	return false
 }
 
 func activeAttributeFacts(act *ragel.ActionFacts, regs *payloadRegIDs, tr ragel.TrackKind, rawLen int, fences uint16) (int, int) {
@@ -235,6 +276,16 @@ func (w *HTTPRegionWorkspace) observeActionBehavior(index int, f httpParamRef, l
 			}
 			if beh == HTTPBehaviorHeaderBoundary && loc == LocBody && (container == httpOpaque || container == httpMultipart) {
 				continue
+			}
+			if beh == HTTPBehaviorPromptInjection || beh == HTTPBehaviorDLPSecretPII {
+				if !behaviorScalarVec(v) || act.Flag(tr, fl.docRefSuppressed) {
+					continue
+				}
+				if beh == HTTPBehaviorDLPSecretPII && (loc == LocCookie ||
+					(loc == LocHeader && isStandardTransportHeaderForDLP(f.name)) ||
+					(loc == LocQuery && isPublicSignedURLQueryParam(f.name))) {
+					continue
+				}
 			}
 			w.recordFieldProofFacts(index, loc, beh, tr)
 			if w.context.evidence.Kind != 0 {
@@ -366,7 +417,9 @@ func (w *HTTPRegionWorkspace) observeActionBehavior(index int, f httpParamRef, l
 	if st.B64Len > 0 && act.Available(ragel.TrackBase64) {
 		if beh := scalarBehToHTTP(act.Register(ragel.TrackBase64, pl.regs.scalarProofBehavior)); beh != 0 {
 			if !(beh == HTTPBehaviorFileUpload && loc == LocPath) &&
-				!(beh == HTTPBehaviorHeaderBoundary && loc == LocBody && (container == httpOpaque || container == httpMultipart)) {
+				!(beh == HTTPBehaviorHeaderBoundary && loc == LocBody && (container == httpOpaque || container == httpMultipart)) &&
+				!((beh == HTTPBehaviorPromptInjection || beh == HTTPBehaviorDLPSecretPII) && !behaviorScalarVec(v)) &&
+				!(beh == HTTPBehaviorDLPSecretPII && (loc == LocCookie || (loc == LocHeader && isStandardTransportHeaderForDLP(f.name)))) {
 				w.recordFieldProofFacts(index, loc, beh, ragel.TrackDecoded)
 				return
 			}

@@ -161,6 +161,10 @@ type HTTPRegionWorkspace struct {
 	vScreenBuf         PVec2x
 	out                []HTTPRegion
 	peak               [5]float32
+	lastBiz            HTTPBusinessContext
+	lastBizAccum       httpBizAccum
+	lastBizMethod      string
+	lastFieldHint      HTTPBehaviorEvidence
 
 	// Reusable per-request emit state (zero heap escape for selectHTTPRegionsInto).
 	emitFn          func(*FieldResult)
@@ -323,6 +327,10 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	w.totals = httpFieldTotals{}
 	w.peak = [5]float32{}
+	w.lastBiz = HTTPBusinessContext{}
+	w.lastBizAccum = httpBizAccum{}
+	w.lastBizMethod = ""
+	w.lastFieldHint = HTTPBehaviorEvidence{}
 	w.ranker = cfg.Ranker
 	w.refocus, w.refocused = cfg.Refocus, 0
 	w.budget = httpRegionBudget{
@@ -383,6 +391,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	cov := w.session.Coverage()
 	proto := &w.emitSt.proto
 	method := w.emitSt.method
+	w.lastBizAccum = proto.biz
+	w.lastBizMethod = proto.method
+	w.lastBiz = proto.finalizeBusinessContext()
 	rawTarget := w.emitSt.rawTarget
 	hasIdentifiers := w.emitSt.hasIdentifiers
 	b.stats.InputFields = len(b.slots)
@@ -651,11 +662,13 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		st.pendingKeyBad = hasBadPairKeyMask(&lf.Raw.Mask)
 		loc, locIdx, name = LocQuery, 1, text
 		isIdent = !id.Bare
+		st.proto.biz.observeKey(LocQuery, int32(id.Parent), text, w.context.profile.lookupBizAliasBit(text))
 	case plans.FlowQueryValue:
 		loc, locIdx = LocQuery, 1
 		if id.Parent == st.pendingKeyPar {
 			name = st.pendingKey
 		}
+		st.proto.biz.observeValue(LocQuery, int32(id.Parent), name, raw)
 	case plans.FlowCookieName:
 		st.pendingKey, st.pendingKeyPar, st.pendingKeyBad = text, id.Parent, false
 		loc, locIdx, name = LocCookie, 4, text
@@ -670,12 +683,17 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 		st.pendingKeyBad = hasBadPairKeyMask(&lf.Raw.Mask)
 		loc, locIdx, name, container = LocBody, 2, text, httpForm
 		isIdent = !id.Bare
+		st.proto.biz.observeKey(LocBody, int32(id.Parent), text, w.context.profile.lookupBizAliasBit(text))
 	case plans.FlowFormValue:
 		loc, locIdx, container = LocBody, 2, httpForm
 		if id.Parent == st.pendingKeyPar {
 			name = st.pendingKey
 		}
+		st.proto.biz.observeValue(LocBody, int32(id.Parent), name, raw)
 	case plans.FlowJSONName:
+		if bit := w.context.profile.lookupBizAliasBit(text); bit >= 0 {
+			st.proto.biz.bodyKeyBits |= uint64(1) << uint(bit)
+		}
 		loc, locIdx, name, container = LocBody, 2, text, httpJSON
 		isIdent = !id.Bare
 	case plans.FlowJSONString, plans.FlowJSONLiteral:
@@ -757,6 +775,15 @@ func (w *HTTPRegionWorkspace) emitHTTPRegionField(res *FieldResult) {
 			len(name)+1+len(text) <= 512 && !w.context.telemetry.active && !w.context.securityReport.active {
 			if beh, tr := proveSplitAssignmentPair(name, text, id.Part == plans.FlowFormValue); beh != 0 {
 				w.recordFieldProofFacts(idx, loc, beh, tr)
+			}
+		}
+		if len(raw) >= 11 && w.context.fieldHint.Kind == 0 && !w.context.telemetry.active && !w.context.securityReport.active &&
+			(id.Part == plans.FlowQueryValue || id.Part == plans.FlowFormValue ||
+				id.Part == plans.FlowJSONString || id.Part == plans.FlowJSONLiteral) {
+			if behCode, tr := proveStructuredFastField(name, raw, id.Part == plans.FlowFormValue); behCode != 0 {
+				if beh := scalarBehToHTTP(behCode); beh != 0 {
+					w.recordFieldProofFacts(idx, loc, beh, tr)
+				}
 			}
 		}
 	}

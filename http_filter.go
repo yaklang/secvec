@@ -100,6 +100,7 @@ type HTTPFilterResult struct {
 	// from a positive attack classification. It is zero without opt-in.
 	PolicyViolation                        HTTPContextFlags
 	Regions                                HTTPRegionReport
+	Business                               HTTPBusinessContext
 	Signals                                HTTPContextFlags
 	BaseAlert, Alert, Review, Incomplete   bool
 	RequestTrees, ValueTrees, ScoredValues int // excludes the unchanged field ranker
@@ -183,11 +184,14 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		// Reports can contain full, independently supported field evidence
 		// even when the outer envelope is incomplete. Resource overflow
 		// always requires review and never admits this fallback.
-		if h := c.fieldHint; h.Kind != 0 && (!c.islandOverflow || h.Kind == HTTPBehaviorJSONParser) && !out.Alert && out.Resolution == 0 && out.PolicyViolation == 0 {
+		if h := c.fieldHint; h.Kind != 0 && (!c.islandOverflow || h.Kind == HTTPBehaviorJSONParser) &&
+			(!out.Incomplete || (h.Kind != HTTPBehaviorPromptInjection && h.Kind != HTTPBehaviorDLPSecretPII)) &&
+			!out.Alert && out.Resolution == 0 && out.PolicyViolation == 0 {
 			out.Alert, out.Review, out.Evidence = true, false, h
 			out.Attribution = HTTPAttribution{Source: HTTPAlertBehavior, Index: h.Index, Location: h.Location}
 			w.values.basis = HTTPBasisUnknown
 		}
+		w.lastFieldHint = c.fieldHint
 	}
 	return out, err
 }
@@ -198,7 +202,11 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 	if err != nil {
 		return HTTPFilterResult{}, err
 	}
-	out := HTTPFilterResult{Regions: r.Regions, Incomplete: r.Regions.Stats.Incomplete || r.Regions.SelectionCapped}
+	out := HTTPFilterResult{
+		Regions:    r.Regions,
+		Business:   w.lastBiz,
+		Incomplete: r.Regions.Stats.Incomplete || r.Regions.SelectionCapped,
+	}
 	if review != nil {
 		review.cues, review.blockPass = c.cues, w.values.blockPass
 		review.conflict = c.conflict || r.Vector[117] != 0

@@ -1378,6 +1378,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
 		loc, locIdx, name = LocQuery, 1, text
 		isIdent = !id.Bare
+		st.proto.biz.observeKey(LocQuery, id.Parent, text, w.context.profile.lookupBizAliasBit(text))
 	case plans.FlowQueryValue:
 		st.proto.queryValueCount++
 		loc, locIdx = LocQuery, 1
@@ -1390,6 +1391,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 				}
 			}
 		}
+		st.proto.biz.observeValue(LocQuery, id.Parent, name, raw)
 	case plans.FlowCookieName:
 		st.pendingKey, st.pendingKeyPar, st.pendingKeyBad = text, int(id.Parent), false
 		loc, locIdx, name = LocCookie, 4, text
@@ -1405,6 +1407,7 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
 		loc, locIdx, name, container = LocBody, 2, text, httpForm
 		isIdent = !id.Bare
+		st.proto.biz.observeKey(LocBody, id.Parent, text, w.context.profile.lookupBizAliasBit(text))
 	case plans.FlowFormValue:
 		st.proto.bodyValueCount++
 		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
@@ -1412,8 +1415,12 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		if int(id.Parent) == st.pendingKeyPar {
 			name = st.pendingKey
 		}
+		st.proto.biz.observeValue(LocBody, id.Parent, name, raw)
 	case plans.FlowJSONName:
 		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
+		if bit := w.context.profile.lookupBizAliasBit(text); bit >= 0 {
+			st.proto.biz.bodyKeyBits |= uint64(1) << uint(bit)
+		}
 		loc, locIdx, name, container = LocBody, 2, text, httpJSON
 		isIdent = !id.Bare
 	case plans.FlowJSONString, plans.FlowJSONLiteral:
@@ -1467,6 +1474,16 @@ func (w *HTTPRegionWorkspace) emitFastScalar(
 		len(name) > 0 && len(text) > 0 && len(name)+1+len(text) <= 512 && !w.context.telemetry.active && !w.context.securityReport.active {
 		if beh, tr := proveSplitAssignmentPair(name, text, id.Part == plans.FlowFormValue); beh != 0 {
 			w.recordFieldProofFacts(idx, loc, beh, tr)
+		}
+	}
+	if w.context.screen && !isIdent && len(raw) >= 11 && w.context.fieldHint.Kind == 0 &&
+		!w.context.telemetry.active && !w.context.securityReport.active &&
+		(id.Part == plans.FlowQueryValue || id.Part == plans.FlowFormValue ||
+			id.Part == plans.FlowJSONString || id.Part == plans.FlowJSONLiteral) {
+		if behCode, tr := proveStructuredFastField(name, raw, id.Part == plans.FlowFormValue); behCode != 0 {
+			if beh := scalarBehToHTTP(behCode); beh != 0 {
+				w.recordFieldProofFacts(idx, loc, beh, tr)
+			}
 		}
 	}
 	if w.work != nil {
@@ -1738,6 +1755,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
 		loc, locIdx, name = LocQuery, 1, text
 		isIdent = !id.Bare
+		st.proto.biz.observeKey(LocQuery, id.Parent, text, w.context.profile.lookupBizAliasBit(text))
 	case plans.FlowQueryValue:
 		st.proto.queryValueCount++
 		loc, locIdx = LocQuery, 1
@@ -1750,6 +1768,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 				}
 			}
 		}
+		st.proto.biz.observeValue(LocQuery, id.Parent, name, raw)
 	case plans.FlowCookieName:
 		st.pendingKey, st.pendingKeyPar, st.pendingKeyBad = text, int(id.Parent), false
 		loc, locIdx, name = LocCookie, 4, text
@@ -1765,6 +1784,7 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		st.pendingKeyBad = rawMask != nil && hasBadPairKeyMask(rawMask)
 		loc, locIdx, name, container = LocBody, 2, text, httpForm
 		isIdent = !id.Bare
+		st.proto.biz.observeKey(LocBody, id.Parent, text, w.context.profile.lookupBizAliasBit(text))
 	case plans.FlowFormValue:
 		st.proto.bodyValueCount++
 		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
@@ -1772,8 +1792,12 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		if int(id.Parent) == st.pendingKeyPar {
 			name = st.pendingKey
 		}
+		st.proto.biz.observeValue(LocBody, id.Parent, name, raw)
 	case plans.FlowJSONName:
 		st.proto.observeFastBody(id.Part, len(raw), nil, nil)
+		if bit := w.context.profile.lookupBizAliasBit(text); bit >= 0 {
+			st.proto.biz.bodyKeyBits |= uint64(1) << uint(bit)
+		}
 		if v[DimStructuredLike] >= 0.65 {
 			st.proto.request.bodyRPC = st.proto.request.bodyRPC || st.proto.request.rpcMedia
 		}
@@ -1837,6 +1861,16 @@ func (w *HTTPRegionWorkspace) emitFastZeroRisk(
 		len(name) > 0 && len(text) > 0 && len(name)+1+len(text) <= 512 && !w.context.telemetry.active && !w.context.securityReport.active {
 		if beh, tr := proveSplitAssignmentPair(name, text, id.Part == plans.FlowFormValue); beh != 0 {
 			w.recordFieldProofFacts(idx, loc, beh, tr)
+		}
+	}
+	if w.context.screen && !isIdent && len(raw) >= 11 && w.context.fieldHint.Kind == 0 &&
+		!w.context.telemetry.active && !w.context.securityReport.active &&
+		(id.Part == plans.FlowQueryValue || id.Part == plans.FlowFormValue ||
+			id.Part == plans.FlowJSONString || id.Part == plans.FlowJSONLiteral) {
+		if behCode, tr := proveStructuredFastField(name, raw, id.Part == plans.FlowFormValue); behCode != 0 {
+			if beh := scalarBehToHTTP(behCode); beh != 0 {
+				w.recordFieldProofFacts(idx, loc, beh, tr)
+			}
 		}
 	}
 	if w.work != nil {

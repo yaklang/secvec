@@ -54,6 +54,10 @@ func (b HTTPBehavior) Family() string {
 		return ClassHPP
 	case HTTPBehaviorEmbeddedSmuggling:
 		return ClassHTTPSmuggling
+	case HTTPBehaviorPromptInjection:
+		return ClassPromptInjection
+	case HTTPBehaviorDLPSecretPII:
+		return ClassDLPSecretPII
 	default:
 		// Callback addresses and domain-only anomalies do not establish an attack family alone.
 		return ""
@@ -173,6 +177,10 @@ func (w *HTTPRegionWorkspace) finishResult(out DetectionResult, input HTTPInputS
 	out.ProtocolAnomaly = w.budget.unsupportedLine || r.wireAnomaly(issues)
 	out.PolicyViolation = uint16(r.PolicyViolation)
 	out.SerializedContent = stats.SerializedContent
+	if r.Business.Known() || r.Business.Modalities != 0 {
+		biz := r.Business
+		out.Business = &biz
+	}
 	out.RiskSource, out.RiskScore = HTTPRequestRisk, score
 	attr := r.Attribution
 	out.Attribution = string(attr.Source)
@@ -230,6 +238,23 @@ func (w *HTTPRegionWorkspace) finishResult(out DetectionResult, input HTTPInputS
 		}
 	} else if r.Alert {
 		out.Uncertainty |= AmbiguousContext
+	}
+	if out.Alert && !out.Review && out.Family == "" {
+		if h := w.lastFieldHint; (h.Kind == HTTPBehaviorPromptInjection || h.Kind == HTTPBehaviorDLPSecretPII) &&
+			(attr.Location == "" || (h.Index == attr.Index && h.Location == attr.Location)) {
+			out.Family = h.Kind.Family()
+		} else {
+			for j := range r.Regions.Fields {
+				fv := &r.Regions.Fields[j]
+				if attr.Location != "" && (fv.Index != attr.Index || fv.Location != attr.Location) {
+					continue
+				}
+				if !fv.Identifier && fv.Vector[DimPrimPromptInj] >= 0.75 && singleFamily(fv.Vector[:], promptOnlyMask) {
+					out.Family = ClassPromptInjection
+					break
+				}
+			}
+		}
 	}
 	out.summarize()
 	return out, nil

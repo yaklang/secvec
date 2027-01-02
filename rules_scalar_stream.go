@@ -36,6 +36,8 @@ const (
 	scalarBehFileUpload
 	scalarBehHPP
 	scalarBehEmbeddedSmuggling
+	scalarBehPromptInjection
+	scalarBehDLPSecretPII
 )
 
 func scalarBehCode(family string) int32 {
@@ -74,6 +76,10 @@ func scalarBehCode(family string) int32 {
 		return scalarBehExternalEntity
 	case ClassHTTPSmuggling:
 		return scalarBehEmbeddedSmuggling
+	case ClassPromptInjection:
+		return scalarBehPromptInjection
+	case ClassDLPSecretPII:
+		return scalarBehDLPSecretPII
 	case ClassReconScanner:
 		return scalarBehCallback
 	}
@@ -118,6 +124,10 @@ func scalarBehFamily(code int32) string {
 		return ClassHPP
 	case scalarBehEmbeddedSmuggling:
 		return ClassHTTPSmuggling
+	case scalarBehPromptInjection:
+		return ClassPromptInjection
+	case scalarBehDLPSecretPII:
+		return ClassDLPSecretPII
 	}
 	return ""
 }
@@ -125,7 +135,7 @@ func scalarBehFamily(code int32) string {
 const (
 	scalarRareM0 = (1 << 0) | (1 << 8) | (1 << '\t') | (1 << '\n') | (1 << '\v') | (1 << '\f') | (1 << '\r') |
 		(1 << 0x1b) | (1 << '$') | (1 << '\'') | (1 << '<') | (1 << '>')
-	scalarRareM1 = (1 << ('\\' - 64)) | (1 << ('^' - 64)) | (1 << ('`' - 64))
+	scalarRareM1    = (1 << ('\\' - 64)) | (1 << ('^' - 64)) | (1 << ('`' - 64))
 	scalarDecCoreM0 = scalarRareM0 | (1 << '"') | (1 << ';') | (1 << '(') | (1 << ')') | (1 << '&') | (1 << '*') |
 		(1 << '!') | (1 << '%') | (1 << ':') | (1 << '=') | (1 << '?') | (1 << '+')
 	scalarDecM0 = scalarDecCoreM0 | (1 << ' ') | (1 << '/')
@@ -292,6 +302,15 @@ func evalScalarBase64Prove(c *ragel.ActionCtx, s *scalarBase64ProveState) {
 	if beh := evalBase64VariantFallback(s, c, tb, &m); beh != 0 {
 		c.SetReg(spec.regs.scalarProofBehavior, beh&0xff)
 		c.SetFlag(fl.scalarProofHit)
+		return
+	}
+	if len(tb) >= 12 {
+		if p := evalDecodedDLPOrPI(tb, &m); p.family != "" {
+			if beh := scalarBehCode(p.family); beh != 0 {
+				c.SetReg(spec.regs.scalarProofBehavior, beh)
+				c.SetFlag(fl.scalarProofHit)
+			}
+		}
 	}
 }
 
@@ -906,6 +925,7 @@ func proveDoublePercentScalar(raw []byte) scalarProof {
 
 func (s *scalarStreamState) OnEOF(c *ragel.ActionCtx) {
 	evalScalarStream(c, s.spec, false, s.scratch[:0], s.mbScratch[:0])
+	evalDLPPIStream(c, s.spec)
 }
 
 // navNoSameOriginFlag returns 0x4000 for OpenRedirect chains whose outer host

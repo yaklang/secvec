@@ -542,7 +542,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 			res.Alert, res.Review, res.Source, res.Family, res.Risk = false, false, PayloadFromContext, "", 0
 		}
 	}
-	if behStructCold && behFamily != "" &&
+	if (behStructCold || behFamily == ClassPromptInjection || behFamily == ClassDLPSecretPII) && behFamily != "" &&
 		(res.Prediction.AllowlistVetoed || res.Evidence.InCodeFence ||
 			vec[Dim2xSuppressSourceCode] > 0 || vec[Dim2xSuppressMinifiedJS] > 0 || vec[Dim2xSuppressArticleHTML] > 0 ||
 			((behStructFlags&structFlagRequireNoProse != 0 || behFamily == ClassXXE || behFamily == ClassSSTI || behFamily == ClassCRLF || behFamily == ClassFileUpload) && vec[Dim2xSuppressProse] > 0) ||
